@@ -162,7 +162,8 @@ spec:
           status:
             description: |-
               NetEyeTenantStatus defines the observed state of a NetEye tenant. It has the
-              same fields as the status of the NetEye resource, apart from the services.
+              same fields as the status of the NetEye resource. Its services are the
+              components of the tenant.
             properties:
               currentVersion:
                 description: |-
@@ -184,6 +185,74 @@ spec:
               phase:
                 description: Phase is the aggregate lifecycle state of the tenant.
                 type: string
+              servicesStatus:
+                description: |-
+                  ServicesStatus reports observed state for each component of the tenant,
+                  in the same form as the services of the NetEye resource.
+                properties:
+                  alyvix:
+                    description: |-
+                      Alyvix reports the observed state of the RDP access to the Alyvix
+                      sessions. It is Disabled while the tenant does not enable the Alyvix
+                      feature module.
+                    properties:
+                      guacamole:
+                        description: Guacamole reports the observed state of the Guacamole
+                          web application.
+                        properties:
+                          message:
+                            description: Message is a human-readable status message
+                              for this service.
+                            type: string
+                          resolvedImage:
+                            description: ResolvedImage is the container image resolved
+                              for this service.
+                            type: string
+                          status:
+                            description: ServiceState is the per-service state reported
+                              in NetEyeServiceStatus.Status.
+                            type: string
+                        type: object
+                      guacd:
+                        description: |-
+                          Guacd reports the observed state of guacd, which connects to the RDP
+                          server of the Alyvix node.
+                        properties:
+                          message:
+                            description: Message is a human-readable status message
+                              for this service.
+                            type: string
+                          resolvedImage:
+                            description: ResolvedImage is the container image resolved
+                              for this service.
+                            type: string
+                          status:
+                            description: ServiceState is the per-service state reported
+                              in NetEyeServiceStatus.Status.
+                            type: string
+                        type: object
+                      status:
+                        description: Status is the observed state of the RDP access.
+                        type: string
+                    type: object
+                  gateway:
+                    description: Gateway reports the observed state of the Gateway
+                      of the tenant.
+                    properties:
+                      message:
+                        description: Message is a human-readable status message for
+                          this service.
+                        type: string
+                      resolvedImage:
+                        description: ResolvedImage is the container image resolved
+                          for this service.
+                        type: string
+                      status:
+                        description: ServiceState is the per-service state reported
+                          in NetEyeServiceStatus.Status.
+                        type: string
+                    type: object
+                type: object
             type: object
         required:
         - spec

@@ -563,6 +563,27 @@ func deploymentOutcome(ctx context.Context, c client.Client, namespace, name str
 	return &outcome
 }
 
+// WorkloadStatus is the observed state of one workload of the RDP access.
+type WorkloadStatus struct {
+	Phase   Phase
+	Message string
+}
+
+// Workloads reports the state of the Guacamole web application and of guacd
+// in the namespace of the tenant. A Deployment that does not exist yet is
+// progressing.
+func (c *RDPComponent) Workloads(ctx context.Context, namespace string) (guacamole, guacd WorkloadStatus) {
+	return c.workload(ctx, namespace, GuacamoleName, "Guacamole"), c.workload(ctx, namespace, GuacdName, "guacd")
+}
+
+func (c *RDPComponent) workload(ctx context.Context, namespace, deployment, title string) WorkloadStatus {
+	outcome := deploymentOutcome(ctx, c.client, namespace, deployment)
+	if outcome == nil {
+		return WorkloadStatus{Phase: PhaseReady, Message: title + " is ready"}
+	}
+	return WorkloadStatus{Phase: outcome.Phase, Message: outcome.Message}
+}
+
 // gatewayRef is the Gateway of the tenant, which has the listener of the RDP
 // access.
 func gatewayRef(namespace string) resources.GatewayRef {

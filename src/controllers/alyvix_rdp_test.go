@@ -402,3 +402,55 @@ func TestNetEyeTenantWithUnmanagedGatewaysHasNoGateway(t *testing.T) {
 		t.Errorf("route err = %v, want none", err)
 	}
 }
+
+func TestNetEyeTenantReportsTheStatusOfEachComponent(t *testing.T) {
+	r, c := newTenantReconcilerWithRDP(t, append(readyRDPCA(testTenant), plainNamespace(testTenant), alyvixTenant(testTenant, true), rdpNetEye())...)
+	reconcileTenant(t, r)
+	images, _ := neteye.ComponentsForVersion(neteye.CurrentNetEyeVersion)
+
+	services := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus
+	if services.Gateway == nil || services.Gateway.Status == "" {
+		t.Errorf("gateway status = %#v, want the state of the Gateway of the tenant", services.Gateway)
+	}
+	alyvixStatus := services.Alyvix
+	if alyvixStatus == nil || alyvixStatus.Status != neteye.ServiceStateNotReady {
+		t.Fatalf("alyvix status = %#v, want not ready", alyvixStatus)
+	}
+	if guacamole := alyvixStatus.Guacamole; guacamole == nil || guacamole.Status != neteye.ServiceStateNotReady || guacamole.ResolvedImage != images.GuacamoleImage || guacamole.Message == "" {
+		t.Errorf("guacamole status = %#v, want not ready with image %q", guacamole, images.GuacamoleImage)
+	}
+	if guacd := alyvixStatus.Guacd; guacd == nil || guacd.Status != neteye.ServiceStateNotReady || guacd.ResolvedImage != images.GuacdImage {
+		t.Errorf("guacd status = %#v, want not ready with image %q", guacd, images.GuacdImage)
+	}
+
+	// A workload that is ready reports it on its own.
+	guacd := &appsv1.Deployment{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: alyvix.GuacdName}, guacd); err != nil {
+		t.Fatal(err)
+	}
+	guacd.Status.ObservedGeneration = guacd.Generation
+	guacd.Status.Replicas = *guacd.Spec.Replicas
+	guacd.Status.ReadyReplicas = *guacd.Spec.Replicas
+	guacd.Status.UpdatedReplicas = *guacd.Spec.Replicas
+	if err := c.Status().Update(context.Background(), guacd); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+	alyvixStatus = getTenant(t, c, testTenant, testTenant).Status.ServicesStatus.Alyvix
+	if alyvixStatus.Guacd.Status != neteye.ServiceStateReady || alyvixStatus.Guacamole.Status != neteye.ServiceStateNotReady {
+		t.Errorf("workloads = guacd %q, guacamole %q, want guacd ready and guacamole not ready", alyvixStatus.Guacd.Status, alyvixStatus.Guacamole.Status)
+	}
+}
+
+func TestNetEyeTenantReportsTheRDPAccessAsDisabledInItsServicesStatus(t *testing.T) {
+	r, c := newTenantReconcilerWithRDP(t, plainNamespace(testTenant), alyvixTenant(testTenant, false), rdpNetEye())
+	reconcileTenant(t, r)
+
+	alyvixStatus := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus.Alyvix
+	if alyvixStatus == nil || alyvixStatus.Status != neteye.ServiceStateDisabled {
+		t.Fatalf("alyvix status = %#v, want disabled", alyvixStatus)
+	}
+	if alyvixStatus.Guacamole != nil || alyvixStatus.Guacd != nil {
+		t.Errorf("workloads = %#v, want none while Alyvix is disabled", alyvixStatus)
+	}
+}

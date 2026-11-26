@@ -154,7 +154,8 @@ func (s *NetEyeTenantSpec) EffectiveCABundle() NetEyeConfigMapKeySelector {
 }
 
 // NetEyeTenantStatus defines the observed state of a NetEye tenant. It has the
-// same fields as the status of the NetEye resource, apart from the services.
+// same fields as the status of the NetEye resource. Its services are the
+// components of the tenant.
 type NetEyeTenantStatus struct {
 	// Phase is the aggregate lifecycle state of the tenant.
 	Phase NetEyePhase `json:"phase,omitempty"`
@@ -172,6 +173,36 @@ type NetEyeTenantStatus struct {
 	// required NetEyeProcedureGates. The NetEye resource can upgrade only when
 	// every tenant has completed its version.
 	CurrentVersion string `json:"currentVersion,omitempty"`
+
+	// ServicesStatus reports observed state for each component of the tenant,
+	// in the same form as the services of the NetEye resource.
+	ServicesStatus NetEyeTenantServicesStatus `json:"servicesStatus,omitempty"`
+}
+
+// NetEyeTenantServicesStatus groups the observed state of the components of a
+// tenant.
+type NetEyeTenantServicesStatus struct {
+	// Gateway reports the observed state of the Gateway of the tenant.
+	Gateway *NetEyeServiceStatus `json:"gateway,omitempty"`
+
+	// Alyvix reports the observed state of the RDP access to the Alyvix
+	// sessions. It is Disabled while the tenant does not enable the Alyvix
+	// feature module.
+	Alyvix *NetEyeAlyvixStatus `json:"alyvix,omitempty"`
+}
+
+// NetEyeAlyvixStatus reports observed state for the RDP access to the Alyvix
+// sessions of a tenant.
+type NetEyeAlyvixStatus struct {
+	// Status is the observed state of the RDP access.
+	Status ServiceState `json:"status,omitempty"`
+
+	// Guacamole reports the observed state of the Guacamole web application.
+	Guacamole *NetEyeServiceStatus `json:"guacamole,omitempty"`
+
+	// Guacd reports the observed state of guacd, which connects to the RDP
+	// server of the Alyvix node.
+	Guacd *NetEyeServiceStatus `json:"guacd,omitempty"`
 }
 
 // +kubebuilder:object:root=true

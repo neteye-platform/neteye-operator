@@ -216,6 +216,7 @@ func (r *NetEyeTenantReconciler) reconcileTenant(ctx context.Context, tenant *ne
 	phase, message := tenantComponentPhase(results)
 	phase, message = tenantLifecyclePhase(tenant, procedure, phase, message)
 	setTenantPhase(tenant, phase, message)
+	r.setServicesStatus(ctx, tenant, results)
 
 	requeueAfter := earliestComponentRequeue(results)
 	if requeueAfter == 0 {
@@ -545,9 +546,67 @@ func setTenantPhase(tenant *neteye.NetEyeTenant, phase neteye.NetEyePhase, messa
 	tenant.Status.Message = message
 }
 
+// setServicesStatus records the observed state of each component of the
+// tenant, as the NetEye resource does for its services. The Gateway and the
+// RDP access follow their component results. The RDP access also reports its
+// Guacamole and guacd workloads, with the images resolved from the NetEye
+// version.
+func (r *NetEyeTenantReconciler) setServicesStatus(ctx context.Context, tenant *neteye.NetEyeTenant, results map[componentID]componentResult) {
+	status := neteye.NetEyeTenantServicesStatus{}
+	if result, ok := results[tenantGatewayComponentID]; ok {
+		status.Gateway = &neteye.NetEyeServiceStatus{Status: serviceStateOf(result), Message: result.Message}
+	}
+	if result, ok := results[tenantAlyvixRDPComponentID]; ok {
+		status.Alyvix = r.alyvixStatus(ctx, tenant, result)
+	}
+	tenant.Status.ServicesStatus = status
+}
+
+func (r *NetEyeTenantReconciler) alyvixStatus(ctx context.Context, tenant *neteye.NetEyeTenant, result componentResult) *neteye.NetEyeAlyvixStatus {
+	status := &neteye.NetEyeAlyvixStatus{Status: serviceStateOf(result)}
+	if !tenant.Spec.AlyvixEnabled() || r.RDPComponent == nil {
+		status.Status = neteye.ServiceStateDisabled
+		return status
+	}
+	var guacamoleImage, guacdImage string
+	if ne, err := r.netEye(ctx); err == nil && ne != nil {
+		if components, ok := neteye.ComponentsForVersion(ne.Spec.Version); ok {
+			guacamoleImage, guacdImage = components.GuacamoleImage, components.GuacdImage
+		}
+	}
+	guacamole, guacd := r.RDPComponent.Workloads(ctx, tenant.Namespace)
+	status.Guacamole = workloadServiceStatus(guacamole, guacamoleImage)
+	status.Guacd = workloadServiceStatus(guacd, guacdImage)
+	return status
+}
+
+func workloadServiceStatus(workload alyvix.WorkloadStatus, image string) *neteye.NetEyeServiceStatus {
+	state := neteye.ServiceStateNotReady
+	switch workload.Phase {
+	case alyvix.PhaseReady:
+		state = neteye.ServiceStateReady
+	case alyvix.PhaseDegraded:
+		state = neteye.ServiceStateFailed
+	}
+	return &neteye.NetEyeServiceStatus{Status: state, Message: workload.Message, ResolvedImage: image}
+}
+
+// serviceStateOf maps the state of a component to the state of a service.
+func serviceStateOf(result componentResult) neteye.ServiceState {
+	switch result.State {
+	case componentStateReady:
+		return neteye.ServiceStateReady
+	case componentStateDegraded:
+		return neteye.ServiceStateFailed
+	case componentStateProgressing, componentStateBlocked:
+		return neteye.ServiceStateNotReady
+	}
+	return neteye.ServiceStateUnknown
+}
+
 // tenantComponentPhase derives the phase from the component results. The
-// tenant has no per-component status, so the message names the components
-// that are not ready and says why. Names are sorted, so the message does not
+// message names the components that are not ready and says why; the
+// per-component status has the details. Names are sorted, so the message does not
 // change from one reconciliation to the next while the state stays the same.
 func tenantComponentPhase(results map[componentID]componentResult) (neteye.NetEyePhase, string) {
 	ids := make([]string, 0, len(results))
