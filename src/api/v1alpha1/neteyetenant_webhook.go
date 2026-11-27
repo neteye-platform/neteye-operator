@@ -118,11 +118,14 @@ func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
 	if server == nil {
 		return nil
 	}
+	var errors field.ErrorList
+	if err := ValidateClassisServerBasePath(server.BasePath); err != "" {
+		errors = append(errors, field.Invalid(field.NewPath("spec", "classisServer", "basePath"), server.BasePath, err))
+	}
 	database := tenant.Spec.Database
 	if database == nil {
-		return field.ErrorList{field.Required(field.NewPath("spec", "database"), "classisServer needs database")}
+		return append(errors, field.Required(field.NewPath("spec", "database"), "classisServer needs database"))
 	}
-	var errors field.ErrorList
 	connection := server.DBConnection
 	path := field.NewPath("spec", "classisServer", "dbConnection")
 	if database.Type == TenantDatabaseExternal {
@@ -135,6 +138,32 @@ func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
 	}
 	return errors
 }
+
+// ValidateClassisServerBasePath applies the rule of the Classis Server to its
+// base_path, so that a value the server would refuse fails at admission and
+// not at its startup: empty, or a path that starts with a slash, has no empty
+// segment and no trailing slash, and whose segments hold only the unreserved
+// characters of RFC 3986. It returns the reason, or an empty string.
+func ValidateClassisServerBasePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	unreserved := func(c rune) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", c)
+	}
+	rest, found := strings.CutPrefix(path, "/")
+	if found {
+		for _, segment := range strings.Split(rest, "/") {
+			if segment == "" || strings.IndexFunc(segment, func(c rune) bool { return !unreserved(c) }) >= 0 {
+				return invalidClassisBasePath
+			}
+		}
+		return ""
+	}
+	return invalidClassisBasePath
+}
+
+const invalidClassisBasePath = "must be empty, or start with `/`, have no empty segment and no trailing `/`, and hold only letters, digits, `-`, `.`, `_` and `~` in its segments"
 
 // validateDatabase enforces the rules of spec.database that span its fields:
 // the member of its type is set, the host of an external database is a DNS
