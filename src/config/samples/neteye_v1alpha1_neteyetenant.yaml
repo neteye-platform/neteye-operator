@@ -14,3 +14,10 @@ metadata:
 spec:
   version: "4.51"
   displayName: Default
+  # Optional: each field of the Gateway of the tenant has its default.
+  # gateway:
+  #   managed: true            # default true
+  #   name: neteye             # default neteye
+  #   className: cilium        # default the className of the NetEye resource
+  #   annotations:             # default none
+  #     lbipam.cilium.io/ips: 192.0.2.11

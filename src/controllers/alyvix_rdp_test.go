@@ -5,6 +5,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,6 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	neteye "github.com/neteye-platform/neteye-operator/api/v1alpha1"
 	"github.com/neteye-platform/neteye-operator/internal/alyvix"
@@ -319,6 +322,35 @@ func TestNetEyeTenantRDPAccessWaitsForTheNamespace(t *testing.T) {
 	}
 }
 
+func TestAPIServerValidatesAndDefaultsTheGatewayOfATenant(t *testing.T) {
+	c, _ := startEnvtest(t)
+	ctx := context.Background()
+	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testTenant}}); err != nil {
+		t.Fatalf("create namespace: %v", err)
+	}
+	newTenant := func(gateway *neteye.NetEyeTenantGatewaySpec) *neteye.NetEyeTenant {
+		return &neteye.NetEyeTenant{
+			ObjectMeta: metav1.ObjectMeta{Name: testTenant, Namespace: testTenant},
+			Spec:       neteye.NetEyeTenantSpec{Version: neteye.CurrentNetEyeVersion, DisplayName: "Default", Gateway: gateway},
+		}
+	}
+	for name, gateway := range map[string]*neteye.NetEyeTenantGatewaySpec{
+		"upper case name": {Name: "Neteye"},
+		"name with a dot": {Name: "neteye.tenant"},
+	} {
+		if err := c.Create(ctx, newTenant(gateway)); !apierrors.IsInvalid(err) {
+			t.Errorf("%s: create err = %v, want invalid", name, err)
+		}
+	}
+	tenant := newTenant(&neteye.NetEyeTenantGatewaySpec{Name: "tenant-gateway", ClassName: "cilium", Annotations: map[string]string{"lbipam.cilium.io/ips": "192.0.2.11"}})
+	if err := c.Create(ctx, tenant); err != nil {
+		t.Fatalf("create valid tenant: %v", err)
+	}
+	if tenant.Spec.Gateway.Managed == nil || !*tenant.Spec.Gateway.Managed {
+		t.Errorf("managed = %v, want true by default", tenant.Spec.Gateway.Managed)
+	}
+}
+
 func TestAPIServerValidatesTheAlyvixRDPPorts(t *testing.T) {
 	c, _ := startEnvtest(t)
 	ctx := context.Background()
@@ -387,7 +419,7 @@ func TestNetEyeTenantWithoutAlyvixHasAGatewayWithTheListenerOfTheTenantOnly(t *t
 	}
 }
 
-func TestNetEyeTenantWithUnmanagedGatewaysHasNoGateway(t *testing.T) {
+func TestNetEyeTenantHasNoGatewayWhenTheNetEyeDoesNotManageTheGateways(t *testing.T) {
 	ne := rdpNetEye()
 	ne.Spec.Gateway.Managed = ptr.To(false)
 	r, c := newTenantReconcilerWithRDP(t, append(readyRDPCA(testTenant), plainNamespace(testTenant), alyvixTenant(testTenant, true), ne)...)
@@ -401,6 +433,95 @@ func TestNetEyeTenantWithUnmanagedGatewaysHasNoGateway(t *testing.T) {
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(route), route); !apierrors.IsNotFound(err) {
 		t.Errorf("route err = %v, want none", err)
 	}
+	if services := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus; services.Gateway == nil || services.Gateway.Status != neteye.ServiceStateReady || services.Gateway.Message != "The Gateways are managed outside the operator" {
+		t.Errorf("gateway status = %#v, want ready and all the Gateways managed outside the operator", services.Gateway)
+	}
+}
+
+// The tenant selects the name, the class and the annotations of its Gateway,
+// and the route of the RDP access attaches to that Gateway. The annotations of
+// the shared Gateway, which ask for its address, stay on the shared Gateway.
+func TestNetEyeTenantConfiguresItsGateway(t *testing.T) {
+	ne := rdpNetEye()
+	ne.Spec.Gateway.Annotations = map[string]string{"lbipam.cilium.io/ips": "192.0.2.10", "lbipam.cilium.io/sharing-key": "shared"}
+	tenant := alyvixTenant(testTenant, true)
+	tenant.Spec.Gateway = &neteye.NetEyeTenantGatewaySpec{Name: "tenant-gateway", ClassName: "other-class", Annotations: map[string]string{"lbipam.cilium.io/ips": "192.0.2.11"}}
+	r, c := newTenantReconcilerWithRDP(t, append(readyRDPCA(testTenant), plainNamespace(testTenant), tenant, ne)...)
+	// The RDP access runs after the Gateway in a pass, so its route attaches
+	// to the Gateway in the pass that creates the Gateway.
+	reconcileTenant(t, r)
+
+	gateway := requireExists(context.Background(), t, c, gatewayGVK, testTenant, "tenant-gateway")
+	if class, _, _ := unstructured.NestedString(gateway.Object, "spec", "gatewayClassName"); class != "other-class" {
+		t.Errorf("gatewayClassName = %q, want the class of the tenant", class)
+	}
+	if annotations, _, _ := unstructured.NestedStringMap(gateway.Object, "spec", "infrastructure", "annotations"); !reflect.DeepEqual(annotations, map[string]string{"lbipam.cilium.io/ips": "192.0.2.11"}) {
+		t.Errorf("infrastructure annotations = %v, want only those of the tenant", annotations)
+	}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: tenantgateway.GatewayName}, newUnstructured(gatewayGVK, testTenant, tenantgateway.GatewayName)); !apierrors.IsNotFound(err) {
+		t.Errorf("Gateway with the default name err = %v, want none", err)
+	}
+	route := requireExists(context.Background(), t, c, httpRouteGVK, testTenant, alyvix.HTTPRouteName)
+	if parents, _, _ := unstructured.NestedSlice(route.Object, "spec", "parentRefs"); len(parents) != 1 || parents[0].(map[string]any)["name"] != "tenant-gateway" {
+		t.Errorf("route parents = %v, want the Gateway of the tenant", parents)
+	}
+}
+
+// A rename moves the route in the pass that creates the renamed Gateway and
+// deletes the earlier one, so the route does not stay on a deleted Gateway.
+func TestNetEyeTenantMovesTheRouteToTheRenamedGatewayInThePassOfTheRename(t *testing.T) {
+	r, c := newTenantReconcilerWithRDP(t, append(readyRDPCA(testTenant), plainNamespace(testTenant), alyvixTenant(testTenant, true), rdpNetEye())...)
+	reconcileTenant(t, r)
+	requireExists(context.Background(), t, c, gatewayGVK, testTenant, tenantgateway.GatewayName)
+
+	tenant := getTenant(t, c, testTenant, testTenant)
+	tenant.Spec.Gateway = &neteye.NetEyeTenantGatewaySpec{Name: "renamed"}
+	if err := c.Update(context.Background(), tenant); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+
+	requireExists(context.Background(), t, c, gatewayGVK, testTenant, "renamed")
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: tenantgateway.GatewayName}, newUnstructured(gatewayGVK, testTenant, tenantgateway.GatewayName)); !apierrors.IsNotFound(err) {
+		t.Errorf("Gateway with the earlier name err = %v, want deleted", err)
+	}
+	route := requireExists(context.Background(), t, c, httpRouteGVK, testTenant, alyvix.HTTPRouteName)
+	if parents, _, _ := unstructured.NestedSlice(route.Object, "spec", "parentRefs"); len(parents) != 1 || parents[0].(map[string]any)["name"] != "renamed" {
+		t.Errorf("route parents = %v, want the renamed Gateway", parents)
+	}
+}
+
+func TestNetEyeTenantHasNoGatewayWhenTheTenantDoesNotManageIt(t *testing.T) {
+	r, c := newTenantReconcilerWithRDP(t, append(readyRDPCA(testTenant), plainNamespace(testTenant), alyvixTenant(testTenant, true), rdpNetEye())...)
+	reconcileTenant(t, r)
+	reconcileTenant(t, r)
+	requireExists(context.Background(), t, c, gatewayGVK, testTenant, tenantgateway.GatewayName)
+	requireExists(context.Background(), t, c, httpRouteGVK, testTenant, alyvix.HTTPRouteName)
+
+	tenant := getTenant(t, c, testTenant, testTenant)
+	tenant.Spec.Gateway = &neteye.NetEyeTenantGatewaySpec{Managed: ptr.To(false)}
+	if err := c.Update(context.Background(), tenant); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+
+	for _, check := range []struct {
+		object          *unstructured.Unstructured
+		namespace, name string
+	}{
+		{newUnstructured(gatewayGVK, testTenant, tenantgateway.GatewayName), testTenant, tenantgateway.GatewayName},
+		{newUnstructured(httpRouteGVK, testTenant, alyvix.HTTPRouteName), testTenant, alyvix.HTTPRouteName},
+		{newUnstructured(certificateGVK, neteye.NetEyeNamespace, tenantgateway.SharedCAName(testTenant)), neteye.NetEyeNamespace, tenantgateway.SharedCAName(testTenant)},
+	} {
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(check.object), check.object); !apierrors.IsNotFound(err) {
+			t.Errorf("%s %s/%s err = %v, want deleted with the Gateway of the tenant managed outside the operator", check.object.GetKind(), check.namespace, check.name, err)
+		}
+	}
+	// The shared Gateway stays.
+	requireExists(context.Background(), t, c, gatewayGVK, neteye.NetEyeNamespace, "neteye")
+	if services := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus; services.Gateway == nil || services.Gateway.Status != neteye.ServiceStateReady || !strings.Contains(services.Gateway.Message, "tenant is managed outside") {
+		t.Errorf("gateway status = %#v, want ready and managed outside the operator", services.Gateway)
+	}
 }
 
 func TestNetEyeTenantReportsTheStatusOfEachComponent(t *testing.T) {
@@ -409,8 +530,9 @@ func TestNetEyeTenantReportsTheStatusOfEachComponent(t *testing.T) {
 	images, _ := neteye.ComponentsForVersion(neteye.CurrentNetEyeVersion)
 
 	services := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus
-	if services.Gateway == nil || services.Gateway.Status == "" {
-		t.Errorf("gateway status = %#v, want the state of the Gateway of the tenant", services.Gateway)
+	// The certificates of the listeners are not ready yet.
+	if services.Gateway == nil || services.Gateway.Status != neteye.ServiceStateNotReady || !strings.Contains(services.Gateway.Message, "Certificate") {
+		t.Errorf("gateway status = %#v, want not ready while the certificates of the listeners are not ready", services.Gateway)
 	}
 	alyvixStatus := services.Alyvix
 	if alyvixStatus == nil || alyvixStatus.Status != neteye.ServiceStateNotReady {
@@ -452,5 +574,121 @@ func TestNetEyeTenantReportsTheRDPAccessAsDisabledInItsServicesStatus(t *testing
 	}
 	if alyvixStatus.Guacamole != nil || alyvixStatus.Guacd != nil {
 		t.Errorf("workloads = %#v, want none while Alyvix is disabled", alyvixStatus)
+	}
+}
+
+// A Gateway of the tenant that cannot be reconciled is reported as Failed,
+// with the reason.
+func TestNetEyeTenantReportsAGatewayThatFails(t *testing.T) {
+	// A Gateway of someone else has the name of the Gateway of the tenant.
+	foreign := newUnstructured(gatewayGVK, testTenant, tenantgateway.GatewayName)
+	r, c := newTenantReconcilerWithRDP(t, append(readyRDPCA(testTenant), plainNamespace(testTenant), alyvixTenant(testTenant, false), rdpNetEye(), foreign)...)
+	reconcileTenant(t, r)
+
+	if services := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus; services.Gateway == nil || services.Gateway.Status != neteye.ServiceStateFailed || !strings.Contains(services.Gateway.Message, "cannot be adopted") {
+		t.Errorf("gateway status = %#v, want failed on the Gateway of someone else", services.Gateway)
+	}
+}
+
+// The RDP access is Disabled only once it is removed. A removal that fails is
+// reported as Failed, with the reason, as the NetEye resource does.
+func TestNetEyeTenantReportsAnRDPAccessThatCannotBeRemoved(t *testing.T) {
+	r, c := newTenantReconcilerWithRDP(t, append(readyRDPCA(testTenant), plainNamespace(testTenant), alyvixTenant(testTenant, false), rdpNetEye())...)
+	r.RDPComponent = alyvix.NewRDPComponent(interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		// The client of the RDP access cannot read what it would remove.
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("the API server is unavailable")
+		},
+	}))
+	reconcileTenant(t, r)
+
+	alyvixStatus := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus.Alyvix
+	if alyvixStatus == nil || alyvixStatus.Status != neteye.ServiceStateFailed || !strings.Contains(alyvixStatus.Message, "failed to remove the RDP access") {
+		t.Errorf("alyvix status = %#v, want failed with the reason", alyvixStatus)
+	}
+}
+
+// A pass that stops before the components does not keep the services as an
+// earlier pass saw them.
+func TestNetEyeTenantDoesNotKeepAStaleServicesStatus(t *testing.T) {
+	tenant := alyvixTenant(testTenant, true)
+	tenant.Spec.Version = neteye.PreviousNetEyeVersion
+	tenant.Status.ServicesStatus = neteye.NetEyeTenantServicesStatus{
+		Gateway: &neteye.NetEyeServiceStatus{Status: neteye.ServiceStateReady},
+		Alyvix:  &neteye.NetEyeAlyvixStatus{Status: neteye.ServiceStateReady, Guacamole: &neteye.NetEyeServiceStatus{Status: neteye.ServiceStateReady}},
+	}
+	r, c := newTenantReconcilerWithRDP(t, append(readyRDPCA(testTenant), plainNamespace(testTenant), tenant, rdpNetEye())...)
+	reconcileTenant(t, r)
+
+	got := getTenant(t, c, testTenant, testTenant)
+	assertTenantPhase(t, got, neteye.PhasePendingUpgrades, "")
+	assertTenantServicesUnknown(t, got.Status.ServicesStatus)
+}
+
+// The pass that adds the finalizer reads back the stored status: it still
+// reports the services as Unknown when it stops before the components.
+func TestNetEyeTenantReportsUnknownServicesWhenThePassThatAddsTheFinalizerStops(t *testing.T) {
+	second := tenantNamed(otherTenant, "other-uid", "DEFAULT")
+	second.Status.ServicesStatus = neteye.NetEyeTenantServicesStatus{Gateway: &neteye.NetEyeServiceStatus{Status: neteye.ServiceStateReady}}
+	r, c := newTenantReconciler(t, plainNamespace(testTenant), plainNamespace(otherTenant), tenantResource(), second)
+	reconcileTenant(t, r)
+	reconcileTenantRequest(t, r, otherTenant, otherTenant)
+
+	got := getTenant(t, c, otherTenant, otherTenant)
+	assertTenantPhase(t, got, neteye.PhaseFailed, "is already used by tenant "+testTenant)
+	if !controllerutil.ContainsFinalizer(got, NetEyeTenantFinalizer) {
+		t.Fatal("the pass did not add the finalizer")
+	}
+	assertTenantServicesUnknown(t, got.Status.ServicesStatus)
+}
+
+func assertTenantServicesUnknown(t *testing.T, services neteye.NetEyeTenantServicesStatus) {
+	t.Helper()
+	if services.Gateway == nil || services.Gateway.Status != neteye.ServiceStateUnknown {
+		t.Errorf("gateway status = %#v, want Unknown", services.Gateway)
+	}
+	if services.Alyvix == nil || services.Alyvix.Status != neteye.ServiceStateUnknown || services.Alyvix.Guacamole != nil || services.Alyvix.Guacd != nil {
+		t.Errorf("alyvix status = %#v, want Unknown without workloads", services.Alyvix)
+	}
+}
+
+func TestNetEyeTenantReportsTheStateOfEachWorkload(t *testing.T) {
+	for phase, want := range map[alyvix.Phase]neteye.ServiceState{
+		alyvix.PhaseReady:       neteye.ServiceStateReady,
+		alyvix.PhaseProgressing: neteye.ServiceStateNotReady,
+		alyvix.PhaseDegraded:    neteye.ServiceStateFailed,
+	} {
+		got := workloadServiceStatus(alyvix.WorkloadStatus{Phase: phase, Message: "message"}, "image")
+		if got.Status != want || got.Message != "message" || got.ResolvedImage != "image" {
+			t.Errorf("workload %s = %#v, want %s", phase, got, want)
+		}
+	}
+}
+
+// An RDP access that waits for another component reports what it waits for,
+// and no workloads: it did not reconcile them.
+func TestNetEyeTenantReportsNoWorkloadsOfABlockedRDPAccess(t *testing.T) {
+	// Without the admission policy the namespace component is not ready.
+	r, c := newTenantReconcilerWithoutPolicy(t, plainNamespace(testTenant), alyvixTenant(testTenant, true), rdpNetEye())
+	r.RDPComponent = alyvix.NewRDPComponent(c)
+	// Deployments from an earlier pass, available with an older image.
+	for _, name := range []string{alyvix.GuacamoleName, alyvix.GuacdName} {
+		deployment := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: name},
+			Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(int32(1)), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: name, Image: "old-image"}}}}},
+			Status:     appsv1.DeploymentStatus{Replicas: 1, ReadyReplicas: 1, UpdatedReplicas: 1},
+		}
+		if err := c.Create(context.Background(), deployment); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcileTenant(t, r)
+
+	alyvixStatus := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus.Alyvix
+	if alyvixStatus == nil || alyvixStatus.Status != neteye.ServiceStateNotReady || !strings.Contains(alyvixStatus.Message, "namespace") {
+		t.Errorf("alyvix status = %#v, want not ready, waiting for the namespace", alyvixStatus)
+	}
+	if alyvixStatus != nil && (alyvixStatus.Guacamole != nil || alyvixStatus.Guacd != nil) {
+		t.Errorf("workloads = %#v %#v, want none while the RDP access waits", alyvixStatus.Guacamole, alyvixStatus.Guacd)
 	}
 }

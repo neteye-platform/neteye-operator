@@ -10,7 +10,8 @@
 // listener "tenant" on the domain of the tenant, tenant-<tenant>.neteyelocal,
 // which it always has, and one listener for each service that the tenant
 // enables, on the hostname of the service. Each listener accepts only the
-// routes of the tenant namespace.
+// routes of the tenant namespace. The NetEyeTenant selects the name of the
+// Gateway, its GatewayClass and its annotations.
 //
 // The CA of the tenant is an intermediate CA that the internal Issuer of the
 // NetEye resource signs, in the shared namespace. A critical name constraint
@@ -36,8 +37,9 @@ import (
 )
 
 const (
-	// GatewayName is the Gateway of the tenant, in the tenant namespace.
-	GatewayName = "neteye"
+	// GatewayName is the default name of the Gateway of the tenant, in the
+	// tenant namespace.
+	GatewayName = neteye.DefaultTenantGatewayName
 	// TenantListenerName is the listener on the domain of the tenant, which
 	// the Gateway always has.
 	TenantListenerName = "tenant"
@@ -102,8 +104,13 @@ func degradedOutcome(reason, message string, err error) *Outcome {
 type Inputs struct {
 	// Namespace is the tenant namespace, which has the name of the tenant.
 	Namespace string
+	// Name is the Gateway of the tenant. The Gateways that the tenant created
+	// with another name are removed.
+	Name string
 	// ClassName is the GatewayClass of the Gateway.
 	ClassName string
+	// Annotations are the infrastructure annotations of the Gateway.
+	Annotations map[string]string
 	// IssuerName is the Issuer of the shared namespace that signs the CA of
 	// the tenant.
 	IssuerName string
@@ -178,8 +185,11 @@ func (in Inputs) listeners() []listener {
 
 // Ensure reconciles the Gateway of a tenant and reports its readiness.
 func (c *Component) Ensure(ctx context.Context, in Inputs, owner metav1.OwnerReference) Outcome {
-	if in.ClassName == "" || in.IssuerName == "" || in.Shared.Name == "" {
-		return *degradedOutcome(ReasonInvalidConfiguration, "the Gateway, its GatewayClass and the internal certificate Issuer of the NetEye resource are required for the Gateway of the tenant", nil)
+	if in.Name == "" || in.ClassName == "" {
+		return *degradedOutcome(ReasonInvalidConfiguration, "the name and the GatewayClass of the Gateway of the tenant are required", nil)
+	}
+	if in.IssuerName == "" || in.Shared.Name == "" {
+		return *degradedOutcome(ReasonInvalidConfiguration, "the Gateway and the internal certificate Issuer of the NetEye resource are required for the Gateway of the tenant", nil)
 	}
 	for service := range in.Services {
 		if service == "" || service == TenantListenerName {
@@ -213,24 +223,30 @@ func (c *Component) Ensure(ctx context.Context, in Inputs, owner metav1.OwnerRef
 	} else if address == "" {
 		return *progressingOutcome(ReasonSharedGatewayNotReady, fmt.Sprintf("waiting for the Gateway %s/%s to get its address before the Gateway of the tenant asks the load balancer pool for one", in.Shared.Namespace, in.Shared.Name))
 	}
-	// The Gateway gets its address from the load balancer pool, so it does not
-	// take the annotations of the shared Gateway, which can ask for an address.
-	// It has only HTTPS listeners: nothing redirects HTTP.
+	// The Gateway does not take the annotations of the shared Gateway, which
+	// can ask for an address: without annotations of its own, it gets its
+	// address from the load balancer pool. It has only HTTPS listeners:
+	// nothing redirects HTTP.
 	gatewayListeners := make([]resources.GatewayListener, 0, len(listeners))
 	for _, l := range listeners {
 		gatewayListeners = append(gatewayListeners, resources.GatewayListener{Name: l.name, Hostname: l.hostname, TLSSecretName: ListenerSecretName(l.name), RouteKind: resources.RouteKindHTTP})
 	}
-	if err := resources.EnsureHTTPSGateway(ctx, c.client, in.Namespace, GatewayName, in.ClassName, gatewayListeners, owner); err != nil {
-		return *degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply Gateway %s: %w", GatewayName, err))
+	if err := resources.EnsureHTTPSGateway(ctx, c.client, in.Namespace, in.Name, in.ClassName, in.Annotations, gatewayListeners, owner); err != nil {
+		return *degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply Gateway %s: %w", in.Name, err))
+	}
+	// A Gateway that the tenant created with an earlier name goes, so the
+	// tenant has one Gateway.
+	if err := resources.DeleteOwnedGatewaysExcept(ctx, c.client, in.Namespace, in.Name, owner); err != nil {
+		return *degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("delete the earlier Gateways of the tenant: %w", err))
 	}
 
-	gateway := resources.GatewayRef{Namespace: in.Namespace, Name: GatewayName}
+	gateway := resources.GatewayRef{Namespace: in.Namespace, Name: in.Name}
 	for _, l := range listeners {
 		if outcome := c.listenerOutcome(ctx, gateway, l.name); outcome != nil {
 			return *outcome
 		}
 	}
-	return readyOutcome(fmt.Sprintf("Gateway %s/%s is ready for %s", in.Namespace, GatewayName, Domain(in.Namespace)))
+	return readyOutcome(fmt.Sprintf("Gateway %s/%s is ready for %s", in.Namespace, in.Name, Domain(in.Namespace)))
 }
 
 // ensureCA keeps the CA of the tenant: a Certificate of the shared namespace,
@@ -279,16 +295,17 @@ func (c *Component) listenerOutcome(ctx context.Context, gateway resources.Gatew
 	return nil
 }
 
-// Delete removes the Gateway of a tenant: the Gateway, the certificates of
-// the listener of the tenant and of the services in services, the Issuer, and
-// the CA of the tenant in both namespaces. cert-manager gives the Secrets of
-// the certificates no owner, so the garbage collector would leave them, with
-// their private keys, in the namespace, which stays with the tenant. Every
-// object is tried even if another one fails.
+// Delete removes the Gateway of a tenant: every Gateway that the tenant
+// controls, whatever its name, the certificates of the listener of the tenant
+// and of the services in services, the Issuer, and the CA of the tenant in
+// both namespaces. cert-manager gives the Secrets of the certificates no
+// owner, so the garbage collector would leave them, with their private keys,
+// in the namespace, which stays with the tenant. Every object is tried even if
+// another one fails.
 func (c *Component) Delete(ctx context.Context, namespace string, services map[string]bool, owner metav1.OwnerReference) error {
 	var errs []error
 	if err := resources.DeleteOwnedGateways(ctx, c.client, namespace, owner); err != nil {
-		errs = append(errs, fmt.Errorf("delete Gateway %s: %w", GatewayName, err))
+		errs = append(errs, fmt.Errorf("delete the Gateways of the tenant: %w", err))
 	}
 	for _, name := range append([]string{TenantListenerName}, sortedServices(services)...) {
 		if err := resources.DeleteManagedCertificate(ctx, c.client, namespace, ListenerCertificateName(name), ListenerSecretName(name)); err != nil {

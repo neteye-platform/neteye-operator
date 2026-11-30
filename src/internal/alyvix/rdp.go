@@ -106,6 +106,7 @@ const (
 	ReasonSecretNotCached        = "SecretNotCached"
 	ReasonDeploymentNotAvailable = "DeploymentNotAvailable"
 	ReasonDeploymentStalled      = "DeploymentStalled"
+	ReasonGatewayNotReady        = "GatewayNotReady"
 	ReasonListenerNotProgrammed  = "ListenerNotProgrammed"
 	ReasonRouteNotReady          = "RouteNotReady"
 	ReasonReconcileFailed        = "ReconcileFailed"
@@ -149,10 +150,10 @@ type RDPInputs struct {
 	// extra PEM CA certificates that guacd trusts for the RDP certificates
 	// of the Alyvix nodes.
 	CABundle resources.CABundleRef
-	// ManagedGateway tells that the operator manages the Gateway of the
-	// tenant, which has the listener of the RDP access: the route attaches to
-	// it. Otherwise the operator creates no route.
-	ManagedGateway bool
+	// GatewayName is the Gateway of the tenant, which has the listener of the
+	// RDP access: the route attaches to it. It is empty when the Gateway of the
+	// tenant is managed outside the operator, which then creates no route.
+	GatewayName string
 }
 
 // Hostname returns the hostname of the RDP access of a tenant namespace:
@@ -210,23 +211,39 @@ func (c *RDPComponent) Ensure(ctx context.Context, in RDPInputs, owner metav1.Ow
 	if err := resources.EnsureService(ctx, c.client, service(in.Namespace, GuacamoleName, "http", GuacamolePort), owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply Service %s: %w", GuacamoleName, err))
 	}
-	if !in.ManagedGateway {
+	// The route moves to the Gateway of the tenant only once the tenant
+	// controls it: a Gateway that the tenant could not create, or that belongs
+	// to someone else, must not take the route from the Gateway that serves it.
+	gatewayControlled := false
+	if in.GatewayName == "" {
 		if err := resources.DeleteHTTPRoute(ctx, c.client, in.Namespace, HTTPRouteName, owner); err != nil {
 			return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("delete HTTPRoute %s: %w", HTTPRouteName, err))
 		}
-	} else if err := resources.EnsureHTTPRouteRules(ctx, c.client, in.Namespace, HTTPRouteName, gatewayRef(in.Namespace), ServiceName, []string{Hostname(in.Namespace)}, routeRules(), &owner); err != nil {
-		return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply HTTPRoute %s: %w", HTTPRouteName, err))
+	} else {
+		controlled, err := resources.GatewayControlledBy(ctx, c.client, gatewayRef(in), owner)
+		if err != nil {
+			return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("read Gateway %s: %w", in.GatewayName, err))
+		}
+		gatewayControlled = controlled
+		if controlled {
+			if err := resources.EnsureHTTPRouteRules(ctx, c.client, in.Namespace, HTTPRouteName, gatewayRef(in), ServiceName, []string{Hostname(in.Namespace)}, routeRules(), &owner); err != nil {
+				return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply HTTPRoute %s: %w", HTTPRouteName, err))
+			}
+		}
 	}
 
-	for _, name := range []string{GuacdName, GuacamoleName} {
-		if outcome := deploymentOutcome(ctx, c.client, in.Namespace, name); outcome != nil {
+	for _, workload := range []struct{ name, image string }{{GuacdName, in.GuacdImage}, {GuacamoleName, in.GuacamoleImage}} {
+		if outcome := workloadOutcome(ctx, c.client, in.Namespace, workload.name, workload.image); outcome != nil {
 			return *outcome
 		}
 	}
-	if !in.ManagedGateway {
+	if in.GatewayName == "" {
 		return readyOutcome(fmt.Sprintf("Guacamole and guacd are ready; the Gateway is managed outside the operator, so route %s to the Service %s yourself", Hostname(in.Namespace), GuacamoleName))
 	}
-	if outcome := c.gatewayOutcome(ctx, in.Namespace); outcome != nil {
+	if !gatewayControlled {
+		return progressingOutcome(ReasonGatewayNotReady, fmt.Sprintf("waiting for the Gateway %s/%s of the tenant before the route %s attaches to it", in.Namespace, in.GatewayName, HTTPRouteName))
+	}
+	if outcome := c.gatewayOutcome(ctx, in); outcome != nil {
 		return *outcome
 	}
 	return readyOutcome(fmt.Sprintf("RDP access is ready on %s", Hostname(in.Namespace)))
@@ -570,31 +587,54 @@ type WorkloadStatus struct {
 }
 
 // Workloads reports the state of the Guacamole web application and of guacd
-// in the namespace of the tenant. A Deployment that does not exist yet is
-// progressing.
-func (c *RDPComponent) Workloads(ctx context.Context, namespace string) (guacamole, guacd WorkloadStatus) {
-	return c.workload(ctx, namespace, GuacamoleName, "Guacamole"), c.workload(ctx, namespace, GuacdName, "guacd")
+// in the namespace of the tenant. A Deployment that does not exist yet, or
+// that does not run the given image yet, is progressing: a Deployment from an
+// earlier reconciliation is not ready for the image of this one.
+func (c *RDPComponent) Workloads(ctx context.Context, namespace, guacamoleImage, guacdImage string) (guacamole, guacd WorkloadStatus) {
+	return c.workload(ctx, namespace, GuacamoleName, "Guacamole", guacamoleImage), c.workload(ctx, namespace, GuacdName, "guacd", guacdImage)
 }
 
-func (c *RDPComponent) workload(ctx context.Context, namespace, deployment, title string) WorkloadStatus {
-	outcome := deploymentOutcome(ctx, c.client, namespace, deployment)
-	if outcome == nil {
-		return WorkloadStatus{Phase: PhaseReady, Message: title + " is ready"}
+func (c *RDPComponent) workload(ctx context.Context, namespace, name, title, image string) WorkloadStatus {
+	if outcome := workloadOutcome(ctx, c.client, namespace, name, image); outcome != nil {
+		return WorkloadStatus{Phase: outcome.Phase, Message: outcome.Message}
 	}
-	return WorkloadStatus{Phase: outcome.Phase, Message: outcome.Message}
+	return WorkloadStatus{Phase: PhaseReady, Message: title + " is ready"}
+}
+
+// workloadOutcome waits for a Deployment of the access to be ready with image.
+// The cache can still show the Deployment as it was before this
+// reconciliation applied it: ready, with an earlier image. Ensure and
+// Workloads use the same check, so the access and its workloads agree.
+func workloadOutcome(ctx context.Context, c client.Client, namespace, name, image string) *Outcome {
+	if outcome := deploymentOutcome(ctx, c, namespace, name); outcome != nil {
+		return outcome
+	}
+	deployment := &appsv1.Deployment{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, deployment); err != nil {
+		outcome := degradedOutcome(ReasonReconcileFailed, fmt.Sprintf("failed to read Deployment %q: %v", name, err), err)
+		return &outcome
+	}
+	for _, container := range deployment.Spec.Template.Spec.Containers {
+		if container.Image != image {
+			outcome := progressingOutcome(ReasonDeploymentNotAvailable, fmt.Sprintf("Deployment %q does not run the image %s yet", name, image))
+			return &outcome
+		}
+	}
+	return nil
 }
 
 // gatewayRef is the Gateway of the tenant, which has the listener of the RDP
 // access.
-func gatewayRef(namespace string) resources.GatewayRef {
-	return resources.GatewayRef{Namespace: namespace, Name: tenantgateway.GatewayName}
+func gatewayRef(in RDPInputs) resources.GatewayRef {
+	return resources.GatewayRef{Namespace: in.Namespace, Name: in.GatewayName}
 }
 
 // gatewayOutcome waits for the Gateway of the tenant to program the listener
 // of the RDP access, and to accept the route. The Gateway can accept the
 // route before the listener is programmed.
-func (c *RDPComponent) gatewayOutcome(ctx context.Context, namespace string) *Outcome {
-	gateway := gatewayRef(namespace)
+func (c *RDPComponent) gatewayOutcome(ctx context.Context, in RDPInputs) *Outcome {
+	namespace := in.Namespace
+	gateway := gatewayRef(in)
 	ready, message, err := resources.GatewayListenerProgrammed(ctx, c.client, gateway, ServiceName)
 	if err != nil {
 		outcome := degradedOutcome(ReasonReconcileFailed, message, err)

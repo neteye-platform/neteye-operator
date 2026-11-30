@@ -129,6 +129,52 @@ func TestLifecycleGraphValidationAndEligibility(t *testing.T) {
 	}
 }
 
+// A node that runs after another one comes later in a pass, but does not wait
+// for it to be ready.
+func TestLifecycleGraphRunsANodeAfterAnotherWithoutWaitingForIt(t *testing.T) {
+	for _, nodes := range [][]lifecycleNode{
+		{{ID: "a", After: []componentID{"missing"}}},
+		{{ID: "a"}, {ID: "b", After: []componentID{"a", "a"}}},
+		{{ID: "a", After: []componentID{"b"}}, {ID: "b", Dependencies: []componentID{"a"}}},
+	} {
+		if _, err := newLifecycleGraph(nodes); err == nil {
+			t.Errorf("expected invalid graph %v", nodes)
+		}
+	}
+	g, err := newLifecycleGraph([]lifecycleNode{
+		{ID: "a", After: []componentID{"b"}},
+		{ID: "b"},
+		{ID: "c", Dependencies: []componentID{"b"}, After: []componentID{"b"}},
+	})
+	if err != nil {
+		t.Fatalf("new graph: %v", err)
+	}
+	if got := ids(g.orderedNodes()); !reflect.DeepEqual(got, []componentID{"b", "a", "c"}) {
+		t.Errorf("order = %v, want a after b although a comes first by name", got)
+	}
+	progressing, err := progressingResult("b", "Waiting", "waiting", time.Second)
+	if err != nil {
+		t.Fatalf("progressing result: %v", err)
+	}
+	if got := ids(g.eligible(map[componentID]componentResult{"b": progressing})); !reflect.DeepEqual(got, []componentID{"b", "a"}) {
+		t.Errorf("eligible = %v, want a eligible while b is not ready, and c blocked", got)
+	}
+}
+
+func TestTenantRDPAccessRunsAfterTheGatewayWithoutWaitingForIt(t *testing.T) {
+	g, err := newLifecycleGraph(tenantLifecycleNodes(alyvixTenant(testTenant, true)))
+	if err != nil {
+		t.Fatalf("new graph: %v", err)
+	}
+	if got := ids(g.orderedNodes()); !reflect.DeepEqual(got, []componentID{tenantNamespaceComponentID, tenantGatewayComponentID, tenantAlyvixRDPComponentID}) {
+		t.Errorf("order = %v, want the RDP access after the Gateway", got)
+	}
+	blocking, err := g.blockingDependencies(tenantAlyvixRDPComponentID, map[componentID]componentResult{tenantNamespaceComponentID: {ID: tenantNamespaceComponentID, State: componentStateReady}})
+	if err != nil || len(blocking) != 0 {
+		t.Errorf("blocking dependencies = %v, %v, want none while the Gateway is not ready", blocking, err)
+	}
+}
+
 func TestLifecycleGraphOrdersNewlyAvailableNodesDeterministically(t *testing.T) {
 	g, err := newLifecycleGraph([]lifecycleNode{
 		{ID: "zeta"},
