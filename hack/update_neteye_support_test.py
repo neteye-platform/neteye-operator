@@ -54,6 +54,7 @@ class UpdateRepositoryTest(unittest.TestCase):
                 ),
                 "hack/update_catalog.py": "NetEye release line, e.g. 4.50; defaults to latest\n",
                 "src/config/samples/neteye_v1alpha1_neteye.yaml": 'version: "4.50"\n',
+                "src/config/samples/neteye_v1alpha1_neteyetenant.yaml": 'spec:\n  version: "4.50"\n',
                 "src/config/manifests/patches/metadata.yaml": '{"spec":{"version":"4.50"}}\n',
             }
             for relative_path, content in files.items():
@@ -74,6 +75,12 @@ class UpdateRepositoryTest(unittest.TestCase):
             self.assertIn(
                 'version: "4.51"',
                 (repo / "src/config/samples/neteye_v1alpha1_neteye.yaml").read_text(),
+            )
+            self.assertIn(
+                'version: "4.51"',
+                (
+                    repo / "src/config/samples/neteye_v1alpha1_neteyetenant.yaml"
+                ).read_text(),
             )
             self.assertIn(
                 '"version":"4.51"',
