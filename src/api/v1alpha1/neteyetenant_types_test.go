@@ -100,8 +100,10 @@ func TestTheGatewayOfATenantHasItsDefaultsWhenUnset(t *testing.T) {
 		if !gateway.EffectiveManaged() {
 			t.Errorf("%s: not managed, want managed by default", name)
 		}
-		if got := gateway.EffectiveName(); got != DefaultTenantGatewayName {
-			t.Errorf("%s: name = %q, want %q", name, got, DefaultTenantGatewayName)
+		// The literal, not the constant: a new default would make every
+		// upgraded tenant rename its Gateway.
+		if got := gateway.EffectiveName(); got != "neteye" {
+			t.Errorf("%s: name = %q, want neteye", name, got)
 		}
 		if got := gateway.EffectiveClassName("cilium"); got != "cilium" {
 			t.Errorf("%s: class = %q, want the class of the NetEye resource", name, got)

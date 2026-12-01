@@ -501,44 +501,11 @@ func TestRDPRouteWaitsForTheGatewayOfTheTenant(t *testing.T) {
 	}
 }
 
-// Workloads reports a Deployment that does not run the image of this
-// reconciliation as not ready, even when it is available.
-func TestRDPWorkloadsAreReadyOnlyWithTheirImage(t *testing.T) {
+// The cache can show a Deployment as it was before Ensure wrote it: ready,
+// with an earlier generation. The access is ready only once the cache shows
+// the generation that Ensure wrote, as Workloads reports it.
+func TestRDPAccessIsReadyOnlyOnceTheCacheShowsWhatItWrote(t *testing.T) {
 	c := newClient(t)
-	component := NewRDPComponent(c)
-	component.Ensure(context.Background(), inputs(true), owner())
-	markDeploymentReady(t, c, GuacdName)
-	markDeploymentReady(t, c, GuacamoleName)
-
-	guacamole, guacd := component.Workloads(context.Background(), testTenant, "guacamole-image", "guacd-image")
-	if guacamole.Phase != PhaseReady || guacd.Phase != PhaseReady {
-		t.Fatalf("workloads = %+v %+v, want ready", guacamole, guacd)
-	}
-	guacamole, guacd = component.Workloads(context.Background(), testTenant, "new-guacamole-image", "guacd-image")
-	if guacamole.Phase != PhaseProgressing || !strings.Contains(guacamole.Message, "new-guacamole-image") || guacd.Phase != PhaseReady {
-		t.Errorf("workloads = %+v %+v, want guacamole waiting for its new image", guacamole, guacd)
-	}
-}
-
-// The cache can show a Deployment as it was before Ensure applied it: ready,
-// with an earlier image. The access is ready only when its Deployments run the
-// images of its inputs, as Workloads reports them.
-func TestRDPAccessIsReadyOnlyWithTheImagesOfItsInputs(t *testing.T) {
-	stale := false
-	scheme := runtime.NewScheme()
-	if err := clientgoscheme.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenantGateway(tenantgateway.GatewayName)).
-		WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, inner client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
-			if err := inner.Get(ctx, key, object, opts...); err != nil {
-				return err
-			}
-			if deployment, ok := object.(*appsv1.Deployment); ok && stale && key.Name == GuacamoleName {
-				deployment.Spec.Template.Spec.Containers[0].Image = "earlier-image"
-			}
-			return nil
-		}}).Build()
 	in := inputs(true)
 	component := NewRDPComponent(c)
 	component.Ensure(context.Background(), in, owner())
@@ -550,13 +517,92 @@ func TestRDPAccessIsReadyOnlyWithTheImagesOfItsInputs(t *testing.T) {
 		t.Fatalf("outcome = %+v, want ready", outcome)
 	}
 
-	stale = true
-	outcome := component.Ensure(context.Background(), in, owner())
-	if outcome.Phase != PhaseProgressing || outcome.Reason != ReasonDeploymentNotAvailable || !strings.Contains(outcome.Message, in.GuacamoleImage) {
-		t.Errorf("outcome = %+v, want waiting for Guacamole to run %s", outcome, in.GuacamoleImage)
+	// Ensure wrote a spec that raised the generation of Guacamole, and the
+	// cache has not seen it yet.
+	deployment := &appsv1.Deployment{}
+	getObject(t, c, GuacamoleName, deployment)
+	component.markApplied(testTenant, GuacamoleName, deployment.Generation+1)
+	if outcome := component.workloadOutcome(context.Background(), testTenant, GuacamoleName); outcome == nil || outcome.Phase != PhaseProgressing || outcome.Reason != ReasonDeploymentNotAvailable || !strings.Contains(outcome.Message, GuacamoleName) {
+		t.Errorf("outcome = %+v, want waiting for the cache to show the Guacamole Deployment", outcome)
 	}
-	if guacamole, _ := component.Workloads(context.Background(), testTenant, in.GuacamoleImage, in.GuacdImage); guacamole.Phase != PhaseProgressing {
-		t.Errorf("guacamole = %+v, want progressing like the access", guacamole)
+	guacamole, guacd := component.Workloads(context.Background(), testTenant)
+	if guacamole.Phase != PhaseProgressing || guacd.Phase != PhaseReady {
+		t.Errorf("workloads = %+v %+v, want guacamole progressing, and guacd ready", guacamole, guacd)
+	}
+
+	// The cache catches up.
+	deployment.Generation++
+	if err := c.Update(context.Background(), deployment); err != nil {
+		t.Fatal(err)
+	}
+	markDeploymentReady(t, c, GuacamoleName)
+	if guacamole, _ := component.Workloads(context.Background(), testTenant); guacamole.Phase != PhaseReady {
+		t.Errorf("guacamole = %+v, want ready once the cache shows the generation", guacamole)
+	}
+}
+
+// A policy of the cluster can rewrite the template of a Deployment, for example
+// the registry of an image, or add a sidecar. The access is ready all the same:
+// it waits for the generation that it wrote, not for the images it asked for.
+func TestRDPAccessIsReadyWhenAPolicyChangesTheTemplateOfItsDeployments(t *testing.T) {
+	c := newClient(t)
+	in := inputs(true)
+	component := NewRDPComponent(c)
+	component.Ensure(context.Background(), in, owner())
+	for _, name := range []string{GuacdName, GuacamoleName} {
+		markDeploymentReady(t, c, name)
+		deployment := &appsv1.Deployment{}
+		getObject(t, c, name, deployment)
+		deployment.Spec.Template.Spec.Containers[0].Image = "mirror.example.com/" + deployment.Spec.Template.Spec.Containers[0].Image
+		deployment.Spec.Template.Spec.Containers = append(deployment.Spec.Template.Spec.Containers, corev1.Container{Name: "sidecar", Image: "sidecar-image"})
+		if err := c.Update(context.Background(), deployment); err != nil {
+			t.Fatal(err)
+		}
+	}
+	guacamole, guacd := component.Workloads(context.Background(), testTenant)
+	if guacamole.Phase != PhaseReady || guacd.Phase != PhaseReady {
+		t.Errorf("workloads = %+v %+v, want ready with a template that a policy changed", guacamole, guacd)
+	}
+}
+
+// A Deployment that is recreated starts again from generation 1: it is not
+// held back by the generation of the one it replaces.
+func TestRDPAccessForgetsTheGenerationsOfARemovedAccess(t *testing.T) {
+	c := newClient(t)
+	in := inputs(true)
+	component := NewRDPComponent(c)
+	component.Ensure(context.Background(), in, owner())
+	in.GuacamoleImage = "new-guacamole-image"
+	component.Ensure(context.Background(), in, owner())
+	if err := component.Delete(context.Background(), testTenant, owner()); err != nil {
+		t.Fatal(err)
+	}
+	component.Ensure(context.Background(), in, owner())
+	markDeploymentReady(t, c, GuacdName)
+	markDeploymentReady(t, c, GuacamoleName)
+	if guacamole, guacd := component.Workloads(context.Background(), testTenant); guacamole.Phase != PhaseReady || guacd.Phase != PhaseReady {
+		t.Errorf("workloads = %+v %+v, want ready after the access came back", guacamole, guacd)
+	}
+}
+
+// With a workload that rolls out and one that failed, the access is failed,
+// as the NetEye resource is with a failed service.
+func TestRDPAccessIsDegradedWhenOneWorkloadFailsWhileTheOtherRollsOut(t *testing.T) {
+	c := newClient(t)
+	in := inputs(true)
+	component := NewRDPComponent(c)
+	component.Ensure(context.Background(), in, owner())
+	// guacd is first in the order of the checks, and is still rolling out.
+	deployment := &appsv1.Deployment{}
+	getObject(t, c, GuacamoleName, deployment)
+	deployment.Status.ObservedGeneration = deployment.Generation
+	deployment.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded", Message: "ReplicaSet has timed out progressing."}}
+	if err := c.Status().Update(context.Background(), deployment); err != nil {
+		t.Fatal(err)
+	}
+
+	if outcome := component.Ensure(context.Background(), in, owner()); outcome.Phase != PhaseDegraded || outcome.Reason != ReasonDeploymentStalled {
+		t.Errorf("outcome = %+v, want degraded by the stalled Guacamole", outcome)
 	}
 }
 
@@ -579,7 +625,7 @@ func TestRDPWorkloadThatExceededItsProgressDeadlineIsDegraded(t *testing.T) {
 	if outcome := component.Ensure(context.Background(), in, owner()); outcome.Phase != PhaseDegraded || outcome.Reason != ReasonDeploymentStalled {
 		t.Errorf("outcome = %+v, want degraded by the stalled Deployment", outcome)
 	}
-	guacamole, guacd := component.Workloads(context.Background(), testTenant, in.GuacamoleImage, in.GuacdImage)
+	guacamole, guacd := component.Workloads(context.Background(), testTenant)
 	if guacamole.Phase != PhaseDegraded || !strings.Contains(guacamole.Message, "timed out") || guacd.Phase != PhaseReady {
 		t.Errorf("workloads = %+v %+v, want guacamole degraded and guacd ready", guacamole, guacd)
 	}

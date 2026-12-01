@@ -6,6 +6,7 @@ package controllers
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -132,14 +133,25 @@ func TestLifecycleGraphValidationAndEligibility(t *testing.T) {
 // A node that runs after another one comes later in a pass, but does not wait
 // for it to be ready.
 func TestLifecycleGraphRunsANodeAfterAnotherWithoutWaitingForIt(t *testing.T) {
-	for _, nodes := range [][]lifecycleNode{
-		{{ID: "a", After: []componentID{"missing"}}},
-		{{ID: "a"}, {ID: "b", After: []componentID{"a", "a"}}},
-		{{ID: "a", After: []componentID{"b"}}, {ID: "b", Dependencies: []componentID{"a"}}},
+	for want, nodes := range map[string][]lifecycleNode{
+		"runs after unknown node": {{ID: "a", After: []componentID{"missing"}}},
+		"runs after node":         {{ID: "a"}, {ID: "b", After: []componentID{"a", "a"}}},
+		"contains a cycle":        {{ID: "a", After: []componentID{"b"}}, {ID: "b", Dependencies: []componentID{"a"}}},
 	} {
-		if _, err := newLifecycleGraph(nodes); err == nil {
-			t.Errorf("expected invalid graph %v", nodes)
+		if _, err := newLifecycleGraph(nodes); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("graph %v: error = %v, want one that says %q", nodes, err, want)
 		}
+	}
+	// The graph keeps its own copy of After: a caller that changes the slice
+	// afterwards does not change the order.
+	after := []componentID{"b"}
+	copied, err := newLifecycleGraph([]lifecycleNode{{ID: "a", After: after}, {ID: "b"}})
+	if err != nil {
+		t.Fatalf("new graph: %v", err)
+	}
+	after[0] = "a"
+	if got := ids(copied.orderedNodes()); !reflect.DeepEqual(got, []componentID{"b", "a"}) {
+		t.Errorf("order = %v, want a after b even after the caller changed its slice", got)
 	}
 	g, err := newLifecycleGraph([]lifecycleNode{
 		{ID: "a", After: []componentID{"b"}},

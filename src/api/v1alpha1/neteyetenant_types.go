@@ -284,8 +284,9 @@ type NetEyeTenantServicesStatus struct {
 	Gateway *NetEyeServiceStatus `json:"gateway,omitempty"`
 
 	// Alyvix reports the observed state of the RDP access to the Alyvix
-	// sessions. It is Disabled while the tenant does not enable the Alyvix
-	// feature module.
+	// sessions. It is Disabled once the tenant does not enable the Alyvix
+	// feature module and the operator has removed the RDP access. While the
+	// removal fails, it is Failed.
 	Alyvix *NetEyeAlyvixStatus `json:"alyvix,omitempty"`
 }
 
@@ -300,11 +301,14 @@ type NetEyeAlyvixStatus struct {
 	Message string `json:"message,omitempty"`
 
 	// Guacamole reports the observed state of the Guacamole web application:
-	// its Deployment as this reconciliation reads it, which is ready only
-	// with the image of this reconciliation. It is set by every
-	// reconciliation of the RDP access, also by one that stops before it
-	// applies the Deployment, and is absent while the RDP access is disabled
-	// or waits for another component.
+	// its Deployment as the reconciliation reads it. It is not ready while the
+	// cache of the operator still shows the Deployment as it was before the
+	// operator wrote it. It is set by every reconciliation that reaches the
+	// workloads of the RDP access, also by one that stops before it applies
+	// the Deployment. It is absent while the RDP access is disabled, and while
+	// the reconciliation stops earlier: the NetEye resource is missing or
+	// cannot be read, its version is not supported, or the tenant waits for
+	// the procedure gates of the RDP access.
 	Guacamole *NetEyeServiceStatus `json:"guacamole,omitempty"`
 
 	// Guacd reports the observed state of guacd, which connects to the RDP

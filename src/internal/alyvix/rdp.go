@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"sync"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -163,10 +164,42 @@ func Hostname(namespace string) string {
 }
 
 // RDPComponent reconciles the RDP access of a tenant.
-type RDPComponent struct{ client client.Client }
+type RDPComponent struct {
+	client client.Client
+
+	// applied has the generation of each Deployment as the last Ensure wrote
+	// it. The cache can still show the Deployment as it was before the write:
+	// ready, with an earlier spec. A Deployment is ready only once the cache
+	// shows at least this generation, whatever a policy of the cluster changes
+	// in its template.
+	mu      sync.Mutex
+	applied map[types.NamespacedName]int64
+}
 
 func NewRDPComponent(c client.Client) *RDPComponent {
-	return &RDPComponent{client: c}
+	return &RDPComponent{client: c, applied: map[types.NamespacedName]int64{}}
+}
+
+func (c *RDPComponent) markApplied(namespace, name string, generation int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.applied[types.NamespacedName{Namespace: namespace, Name: name}] = generation
+}
+
+func (c *RDPComponent) appliedGeneration(namespace, name string) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.applied[types.NamespacedName{Namespace: namespace, Name: name}]
+}
+
+func (c *RDPComponent) forgetApplied(namespace string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.applied {
+		if key.Namespace == namespace {
+			delete(c.applied, key)
+		}
+	}
 }
 
 // Ensure reconciles the RDP access of a tenant and reports its readiness.
@@ -199,15 +232,19 @@ func (c *RDPComponent) Ensure(ctx context.Context, in RDPInputs, owner metav1.Ow
 	if outcome != nil {
 		return *outcome
 	}
-	if err := resources.EnsureDeployment(ctx, c.client, guacdDeployment(in.Namespace, in.GuacdImage, in.CABundle), owner); err != nil {
+	generation, err := resources.EnsureDeploymentGeneration(ctx, c.client, guacdDeployment(in.Namespace, in.GuacdImage, in.CABundle), owner)
+	if err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply Deployment %s: %w", GuacdName, err))
 	}
+	c.markApplied(in.Namespace, GuacdName, generation)
 	if err := resources.EnsureService(ctx, c.client, service(in.Namespace, GuacdName, "guacd", GuacdPort), owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply Service %s: %w", GuacdName, err))
 	}
-	if err := resources.EnsureDeployment(ctx, c.client, guacamoleDeployment(in.Namespace, in.GuacamoleImage, keyVersion), owner); err != nil {
+	generation, err = resources.EnsureDeploymentGeneration(ctx, c.client, guacamoleDeployment(in.Namespace, in.GuacamoleImage, keyVersion), owner)
+	if err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply Deployment %s: %w", GuacamoleName, err))
 	}
+	c.markApplied(in.Namespace, GuacamoleName, generation)
 	if err := resources.EnsureService(ctx, c.client, service(in.Namespace, GuacamoleName, "http", GuacamolePort), owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply Service %s: %w", GuacamoleName, err))
 	}
@@ -232,10 +269,22 @@ func (c *RDPComponent) Ensure(ctx context.Context, in RDPInputs, owner metav1.Ow
 		}
 	}
 
-	for _, workload := range []struct{ name, image string }{{GuacdName, in.GuacdImage}, {GuacamoleName, in.GuacamoleImage}} {
-		if outcome := workloadOutcome(ctx, c.client, in.Namespace, workload.name, workload.image); outcome != nil {
+	// A failed workload decides the outcome over one that is only rolling out.
+	var waiting *Outcome
+	for _, name := range []string{GuacdName, GuacamoleName} {
+		outcome := c.workloadOutcome(ctx, in.Namespace, name)
+		if outcome == nil {
+			continue
+		}
+		if outcome.Phase == PhaseDegraded {
 			return *outcome
 		}
+		if waiting == nil {
+			waiting = outcome
+		}
+	}
+	if waiting != nil {
+		return *waiting
 	}
 	if in.GatewayName == "" {
 		return readyOutcome(fmt.Sprintf("Guacamole and guacd are ready; the Gateway is managed outside the operator, so route %s to the Service %s yourself", Hostname(in.Namespace), GuacamoleName))
@@ -256,6 +305,8 @@ func (c *RDPComponent) Ensure(ctx context.Context, in RDPInputs, owner metav1.Ow
 // Every object is tried even if another one fails, so a route that cannot be
 // deleted does not keep the workloads that serve it.
 func (c *RDPComponent) Delete(ctx context.Context, namespace string, owner metav1.OwnerReference) error {
+	// A Deployment that comes back is a new object, with its own generation.
+	c.forgetApplied(namespace)
 	var errs []error
 	for _, resource := range resourceInventory() {
 		if err := c.deleteOwned(ctx, namespace, resource, owner); err != nil {
@@ -588,37 +639,35 @@ type WorkloadStatus struct {
 
 // Workloads reports the state of the Guacamole web application and of guacd
 // in the namespace of the tenant. A Deployment that does not exist yet, or
-// that does not run the given image yet, is progressing: a Deployment from an
-// earlier reconciliation is not ready for the image of this one.
-func (c *RDPComponent) Workloads(ctx context.Context, namespace, guacamoleImage, guacdImage string) (guacamole, guacd WorkloadStatus) {
-	return c.workload(ctx, namespace, GuacamoleName, "Guacamole", guacamoleImage), c.workload(ctx, namespace, GuacdName, "guacd", guacdImage)
+// that the cache shows as it was before the last Ensure wrote it, is
+// progressing.
+func (c *RDPComponent) Workloads(ctx context.Context, namespace string) (guacamole, guacd WorkloadStatus) {
+	return c.workload(ctx, namespace, GuacamoleName, "Guacamole"), c.workload(ctx, namespace, GuacdName, "guacd")
 }
 
-func (c *RDPComponent) workload(ctx context.Context, namespace, name, title, image string) WorkloadStatus {
-	if outcome := workloadOutcome(ctx, c.client, namespace, name, image); outcome != nil {
+func (c *RDPComponent) workload(ctx context.Context, namespace, name, title string) WorkloadStatus {
+	if outcome := c.workloadOutcome(ctx, namespace, name); outcome != nil {
 		return WorkloadStatus{Phase: outcome.Phase, Message: outcome.Message}
 	}
 	return WorkloadStatus{Phase: PhaseReady, Message: title + " is ready"}
 }
 
-// workloadOutcome waits for a Deployment of the access to be ready with image.
-// The cache can still show the Deployment as it was before this
-// reconciliation applied it: ready, with an earlier image. Ensure and
-// Workloads use the same check, so the access and its workloads agree.
-func workloadOutcome(ctx context.Context, c client.Client, namespace, name, image string) *Outcome {
-	if outcome := deploymentOutcome(ctx, c, namespace, name); outcome != nil {
+// workloadOutcome waits for a Deployment of the access to be ready. The cache
+// can still show the Deployment as it was before the last Ensure wrote it:
+// ready, with an earlier spec. Ensure and Workloads use the same check, so the
+// access and its workloads agree.
+func (c *RDPComponent) workloadOutcome(ctx context.Context, namespace, name string) *Outcome {
+	if outcome := deploymentOutcome(ctx, c.client, namespace, name); outcome != nil {
 		return outcome
 	}
 	deployment := &appsv1.Deployment{}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, deployment); err != nil {
+	if err := c.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, deployment); err != nil {
 		outcome := degradedOutcome(ReasonReconcileFailed, fmt.Sprintf("failed to read Deployment %q: %v", name, err), err)
 		return &outcome
 	}
-	for _, container := range deployment.Spec.Template.Spec.Containers {
-		if container.Image != image {
-			outcome := progressingOutcome(ReasonDeploymentNotAvailable, fmt.Sprintf("Deployment %q does not run the image %s yet", name, image))
-			return &outcome
-		}
+	if applied := c.appliedGeneration(namespace, name); deployment.Generation < applied {
+		outcome := progressingOutcome(ReasonDeploymentNotAvailable, fmt.Sprintf("Deployment %q is at generation %d, and the operator wrote generation %d", name, deployment.Generation, applied))
+		return &outcome
 	}
 	return nil
 }

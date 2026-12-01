@@ -692,3 +692,46 @@ func TestNetEyeTenantReportsNoWorkloadsOfABlockedRDPAccess(t *testing.T) {
 		t.Errorf("workloads = %#v %#v, want none while the RDP access waits", alyvixStatus.Guacamole, alyvixStatus.Guacd)
 	}
 }
+
+// A reconciliation that stops before it applies the Deployments, such as one
+// with a configuration that the operator refuses, still reports the workloads:
+// the Deployments that do not exist yet are not ready.
+func TestNetEyeTenantReportsTheWorkloadsOfAnRDPAccessThatStopsBeforeApplyingThem(t *testing.T) {
+	tenant := alyvixTenant(testTenant, true)
+	// The API server refuses an invalid port, a tenant that bypassed it does not.
+	tenant.Spec.Alyvix.RDP = &neteye.NetEyeAlyvixRDPSpec{Ports: []int32{70000}}
+	r, c := newTenantReconcilerWithRDP(t, plainNamespace(testTenant), tenant, rdpNetEye())
+	reconcileTenant(t, r)
+
+	alyvixStatus := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus.Alyvix
+	if alyvixStatus == nil || alyvixStatus.Status != neteye.ServiceStateFailed {
+		t.Fatalf("alyvix status = %#v, want failed by the invalid port", alyvixStatus)
+	}
+	for name, workload := range map[string]*neteye.NetEyeServiceStatus{"guacamole": alyvixStatus.Guacamole, "guacd": alyvixStatus.Guacd} {
+		if workload == nil || workload.Status != neteye.ServiceStateNotReady || workload.ResolvedImage == "" {
+			t.Errorf("%s = %#v, want not ready, with its image, as its Deployment does not exist", name, workload)
+		}
+	}
+}
+
+// The RDP access is Disabled only when it is removed: a working access, and
+// one that waits or fails, keep the state of their component.
+func TestSetServicesStatusReportsDisabledOnlyForARemovedRDPAccess(t *testing.T) {
+	for name, test := range map[string]struct {
+		result componentResult
+		want   neteye.ServiceState
+	}{
+		"removed":     {componentResult{State: componentStateReady, Reason: alyvixDisabledReason, Message: "removed"}, neteye.ServiceStateDisabled},
+		"working":     {componentResult{State: componentStateReady, Reason: alyvix.ReasonAvailable, Message: "ready"}, neteye.ServiceStateReady},
+		"waiting":     {componentResult{State: componentStateProgressing, Reason: alyvix.ReasonDeploymentNotAvailable}, neteye.ServiceStateNotReady},
+		"not removed": {componentResult{State: componentStateDegraded, Reason: "DeleteFailed"}, neteye.ServiceStateFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := alyvixTenant(testTenant, true)
+			setServicesStatus(tenant, map[componentID]componentResult{tenantAlyvixRDPComponentID: test.result})
+			if got := tenant.Status.ServicesStatus.Alyvix.Status; got != test.want {
+				t.Errorf("alyvix status = %q, want %q", got, test.want)
+			}
+		})
+	}
+}

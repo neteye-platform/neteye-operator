@@ -425,10 +425,9 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 		GatewayName:    gatewayName,
 	}, owner)
 	// The workloads are reported by every pass that reconciles the RDP
-	// access, also by one that stops before it applies them: they are what the
-	// Deployments run, and a Deployment that does not run the images of this
-	// pass is not ready.
-	guacamole, guacd := r.RDPComponent.Workloads(ctx, tenant.Namespace, components.GuacamoleImage, components.GuacdImage)
+	// access, also by one that stops before it applies them: a Deployment that
+	// the last pass wrote and the cache does not show yet is not ready.
+	guacamole, guacd := r.RDPComponent.Workloads(ctx, tenant.Namespace)
 	if tenant.Status.ServicesStatus.Alyvix == nil {
 		tenant.Status.ServicesStatus.Alyvix = &neteye.NetEyeAlyvixStatus{Status: neteye.ServiceStateUnknown}
 	}
