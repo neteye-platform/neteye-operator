@@ -296,10 +296,6 @@ type NetEyeAlyvixStatus struct {
 	// Status is the observed state of the RDP access.
 	Status ServiceState `json:"status,omitempty"`
 
-	// Message is a human-readable status message for the RDP access, such as
-	// what it waits for while its workloads are ready.
-	Message string `json:"message,omitempty"`
-
 	// Guacamole reports the observed state of the Guacamole web application:
 	// its Deployment as the reconciliation reads it. It is not ready while the
 	// cache of the operator still shows the Deployment as it was before the

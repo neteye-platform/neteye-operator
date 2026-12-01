@@ -602,9 +602,12 @@ func TestNetEyeTenantReportsAnRDPAccessThatCannotBeRemoved(t *testing.T) {
 	}))
 	reconcileTenant(t, r)
 
-	alyvixStatus := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus.Alyvix
-	if alyvixStatus == nil || alyvixStatus.Status != neteye.ServiceStateFailed || !strings.Contains(alyvixStatus.Message, "failed to remove the RDP access") {
-		t.Errorf("alyvix status = %#v, want failed with the reason", alyvixStatus)
+	tenant := getTenant(t, c, testTenant, testTenant)
+	if alyvixStatus := tenant.Status.ServicesStatus.Alyvix; alyvixStatus == nil || alyvixStatus.Status != neteye.ServiceStateFailed {
+		t.Errorf("alyvix status = %#v, want failed", alyvixStatus)
+	}
+	if !strings.Contains(tenant.Status.Message, "failed to remove the RDP access") {
+		t.Errorf("status message = %q, want the reason of the failure", tenant.Status.Message)
 	}
 }
 
@@ -684,9 +687,10 @@ func TestNetEyeTenantReportsNoWorkloadsOfABlockedRDPAccess(t *testing.T) {
 	}
 	reconcileTenant(t, r)
 
-	alyvixStatus := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus.Alyvix
-	if alyvixStatus == nil || alyvixStatus.Status != neteye.ServiceStateNotReady || !strings.Contains(alyvixStatus.Message, "namespace") {
-		t.Errorf("alyvix status = %#v, want not ready, waiting for the namespace", alyvixStatus)
+	tenant := getTenant(t, c, testTenant, testTenant)
+	alyvixStatus := tenant.Status.ServicesStatus.Alyvix
+	if alyvixStatus == nil || alyvixStatus.Status != neteye.ServiceStateNotReady || !strings.Contains(tenant.Status.Message, string(tenantNamespaceComponentID)+": ") {
+		t.Errorf("alyvix status = %#v, message = %q, want not ready, with the namespace among the components that fail", alyvixStatus, tenant.Status.Message)
 	}
 	if alyvixStatus != nil && (alyvixStatus.Guacamole != nil || alyvixStatus.Guacd != nil) {
 		t.Errorf("workloads = %#v %#v, want none while the RDP access waits", alyvixStatus.Guacamole, alyvixStatus.Guacd)

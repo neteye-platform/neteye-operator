@@ -617,7 +617,7 @@ func setServicesStatus(tenant *neteye.NetEyeTenant, results map[componentID]comp
 		if services.Alyvix == nil {
 			services.Alyvix = &neteye.NetEyeAlyvixStatus{}
 		}
-		services.Alyvix.Status, services.Alyvix.Message = state, result.Message
+		services.Alyvix.Status = state
 	}
 }
 

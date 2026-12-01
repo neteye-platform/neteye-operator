@@ -292,11 +292,6 @@ spec:
                               in NetEyeServiceStatus.Status.
                             type: string
                         type: object
-                      message:
-                        description: |-
-                          Message is a human-readable status message for the RDP access, such as
-                          what it waits for while its workloads are ready.
-                        type: string
                       status:
                         description: Status is the observed state of the RDP access.
                         type: string
