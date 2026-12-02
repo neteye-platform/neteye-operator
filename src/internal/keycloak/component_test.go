@@ -4,9 +4,19 @@
 package keycloak
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/go-logr/logr"
+	policyv1 "k8s.io/api/policy/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	neteye "github.com/neteye-platform/neteye-operator/api/v1alpha1"
 	"github.com/neteye-platform/neteye-operator/internal/keycloakconfig"
@@ -489,6 +499,33 @@ func TestKeycloakNetworkPolicies(t *testing.T) {
 		if !reflect.DeepEqual(test.got, test.want) {
 			t.Errorf("%s policy = %#v, want %#v", test.name, test.got, test.want)
 		}
+	}
+}
+
+func TestKeycloakSchedulingMatchesOtherWorkloads(t *testing.T) {
+	spec := keycloakInstanceSpec("img", testCABundle, "", neteye.NetEyeIdentitySpec{Hostname: "h"})
+	want, err := runtime.DefaultUnstructuredConverter.ToUnstructured(resources.PreferSpreadAcrossNodes(keycloakPodLabels()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := spec["scheduling"]; !reflect.DeepEqual(got, map[string]any{"affinity": want}) {
+		t.Errorf("scheduling = %#v, want affinity %#v", got, want)
+	}
+}
+
+func TestKeycloakPodDisruptionBudgetSelectsKeycloakPods(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(clientgoscheme.Scheme).Build()
+	owner := metav1.OwnerReference{APIVersion: "neteye.cloud/v1alpha1", Kind: "NetEye", Name: "platform", UID: "owner", Controller: ptr.To(true)}
+	if err := NewComponent(c, logr.Discard()).EnsurePodDisruptionBudget(context.Background(), WorkloadNamespace, owner); err != nil {
+		t.Fatal(err)
+	}
+	pdb := &policyv1.PodDisruptionBudget{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: WorkloadNamespace, Name: InstanceName}, pdb); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"app": "keycloak", "app.kubernetes.io/instance": InstanceName, "app.kubernetes.io/managed-by": "keycloak-operator"}
+	if pdb.Spec.Selector == nil || !reflect.DeepEqual(pdb.Spec.Selector.MatchLabels, want) {
+		t.Fatalf("selector = %#v, want %#v", pdb.Spec.Selector, want)
 	}
 }
 
