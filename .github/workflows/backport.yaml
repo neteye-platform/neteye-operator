@@ -1,7 +1,16 @@
+# Workflow: backport a merged pull request when someone comments
+# `/backport <branch>` on it.
+#
+# The issue_comment trigger runs with the base repository context and secrets.
+# The repo-commons workflow accepts the command only from commenters with write
+# access and only for pull requests merged before the comment. It never checks
+# out or runs the pull request head: it cherry-picks the merge commit, already
+# on the default branch, onto the target branch.
+
 name: Backport
 
 on:
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
 
 permissions: write-all
