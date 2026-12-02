@@ -24,7 +24,30 @@
       "matchDatasources": ["docker"],
       "matchManagers": ["custom.regex"],
       "matchFileNames": ["src/api/v1alpha1/neteyeconfig_types.go", "src/config/manifests/patches/deployment.yaml", "src/config/manifests/patches/metadata.yaml"],
+<<<<<<< HEAD
       "groupName": "operand image {{{depName}}}"
+=======
+      "groupName": "operand image {{{depName}}}",
+      "groupSlug": "operand-image-{{{replace '/' '+' depName}}}"
+    },
+    {
+      "description": "The Guacamole web application and guacd come from the same Apache Guacamole release and must be updated together. Digest updates have no release timestamp in the branch checks, so timestamp-optional keeps them from staying pending: the lookup still ages them against the timestamp of their tag",
+      "matchDatasources": ["docker"],
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["docker.io/guacamole/guacamole", "docker.io/guacamole/guacd"],
+      "groupName": "operand images Apache Guacamole",
+      "groupSlug": "operand-image-guacamole",
+      "minimumReleaseAge": "7 days",
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "The Keycloak Operator must run the Keycloak release of the neteye-keycloak image, so its bump waits for that image. The release age leaves time for the OperatorHub catalog to publish the bundle, which the ClusterExtension resolves the pinned version from",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["quay.io/keycloak/keycloak-operator"],
+      "groupName": "Keycloak Operator",
+      "groupSlug": "keycloak-operator",
+      "minimumReleaseAge": "7 days"
+>>>>>>> fafd59d (fix: pin the Keycloak Operator to the Keycloak release of its image (#167))
     }
   ],
   "customManagers": [
@@ -57,6 +80,14 @@
         "image:\\s*(?<depName>[^\\s@:]+):(?<currentValue>[^\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
       ],
       "autoReplaceStringTemplate": "image: {{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}"
+    },
+    {
+      "customType": "regex",
+      "description": "Keycloak Operator version pinned on its ClusterExtension",
+      "managerFilePatterns": ["src/internal/keycloak/component.go"],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "quay.io/keycloak/keycloak-operator",
+      "matchStrings": ["operatorVersion\\s*=\\s*\"(?<currentValue>[^\"]+)\""]
     },
     {
       "customType": "regex",

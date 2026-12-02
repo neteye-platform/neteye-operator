@@ -62,6 +62,9 @@ const (
 	extensionName = "keycloak-operator"
 	channel       = "fast"
 	catalogName   = "operatorhubio"
+	// operatorVersion must match the Keycloak release in the neteye-keycloak
+	// image, which Keycloak requires for operator and server compatibility.
+	operatorVersion = "26.8.2"
 )
 
 const (
@@ -164,6 +167,9 @@ func clusterExtensionSpec() map[string]any {
 			"catalog": map[string]any{
 				"packageName": extensionName,
 				"channels":    []any{channel},
+				"version":     operatorVersion,
+				// The API server default, set so the spec comparison matches.
+				"upgradeConstraintPolicy": "CatalogProvided",
 				"selector": map[string]any{
 					"matchLabels": map[string]any{
 						"olm.operatorframework.io/metadata.name": catalogName,
