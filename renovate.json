@@ -20,10 +20,10 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "One pull request per operand image: groupSlug is templated on the dependency, so every image is updated in all the files that reference it (including images added later) without being batched with the other operand images or the shared digest grouping. Renovate makes the branch name from groupSlug and does not template groupName into it, so groupSlug must be set explicitly. '/' becomes '+', which image names cannot contain, so two images never share a branch",
+      "description": "One pull request per operand image: groupSlug is templated on the dependency, so an image is not batched with the other operand images or the shared digest grouping. Renovate makes the branch name from groupSlug and does not template groupName into it, so groupSlug must be set explicitly. '/' becomes '+', which image names cannot contain, so two images never share a branch",
       "matchDatasources": ["docker"],
       "matchManagers": ["custom.regex"],
-      "matchFileNames": ["src/api/v1alpha1/neteyeconfig_types.go", "src/config/manifests/patches/deployment.yaml", "src/config/manifests/patches/metadata.yaml"],
+      "matchFileNames": ["src/api/v1alpha1/neteyeconfig_types.go"],
       "groupName": "operand image {{{depName}}}",
       "groupSlug": "operand-image-{{{replace '/' '+' depName}}}"
     },
@@ -36,38 +36,36 @@
       "groupSlug": "operand-image-guacamole",
       "minimumReleaseAge": "7 days",
       "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "The Keycloak Operator must run the Keycloak release of the neteye-keycloak image, so its bump waits for that image. The release age leaves time for the OperatorHub catalog to publish the bundle, which the ClusterExtension resolves the pinned version from",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["quay.io/keycloak/keycloak-operator"],
+      "groupName": "Keycloak Operator",
+      "groupSlug": "keycloak-operator",
+      "minimumReleaseAge": "7 days"
     }
   ],
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Operand images in the NetEye component defaults",
+      "description": "Operand images of the current NetEye line only, found by the comment above its block: the previous line changes on its release branch, and make bundle generates the CSV entries from the map",
       "managerFilePatterns": ["src/api/v1alpha1/neteyeconfig_types.go"],
       "datasourceTemplate": "docker",
+      "matchStringsStrategy": "recursive",
       "matchStrings": [
-        "Image:\\s*\"(?<depName>[^\"@:]+):(?<currentValue>[^\"@]+?)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?\""
+        "// The current NetEye line: Renovate updates only the images below\\.\\n\\s*\"[0-9]+\\.[0-9]+\": \\{[^}]*\\}",
+        "\"(?<depName>[^\"@:]+):(?<currentValue>[^\"@]+?)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?\""
       ],
-      "autoReplaceStringTemplate": "Image: \"{{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}\""
+      "autoReplaceStringTemplate": "\"{{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}\""
     },
     {
       "customType": "regex",
-      "description": "Operand images advertised as RELATED_IMAGE_* in the CSV deployment patch",
-      "managerFilePatterns": ["src/config/manifests/patches/deployment.yaml"],
+      "description": "Keycloak Operator version pinned on its ClusterExtension",
+      "managerFilePatterns": ["src/internal/keycloak/component.go"],
       "datasourceTemplate": "docker",
-      "matchStrings": [
-        "value:\\s*(?<depName>[^\\s@:,]+):(?<currentValue>[^\\s@,]+?)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?,"
-      ],
-      "autoReplaceStringTemplate": "value: {{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}},"
-    },
-    {
-      "customType": "regex",
-      "description": "Operand images listed as relatedImages in the CSV metadata patch",
-      "managerFilePatterns": ["src/config/manifests/patches/metadata.yaml"],
-      "datasourceTemplate": "docker",
-      "matchStrings": [
-        "image:\\s*(?<depName>[^\\s@:]+):(?<currentValue>[^\\s@]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
-      ],
-      "autoReplaceStringTemplate": "image: {{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}"
+      "depNameTemplate": "quay.io/keycloak/keycloak-operator",
+      "matchStrings": ["operatorVersion\\s*=\\s*\"(?<currentValue>[^\"]+)\""]
     },
     {
       "customType": "regex",

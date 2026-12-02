@@ -62,6 +62,9 @@ const (
 	extensionName = "keycloak-operator"
 	channel       = "fast"
 	catalogName   = "operatorhubio"
+	// operatorVersion must match the Keycloak release in the neteye-keycloak
+	// image, which Keycloak requires for operator and server compatibility.
+	operatorVersion = "26.8.2"
 )
 
 const (
@@ -164,6 +167,9 @@ func clusterExtensionSpec() map[string]any {
 			"catalog": map[string]any{
 				"packageName": extensionName,
 				"channels":    []any{channel},
+				"version":     operatorVersion,
+				// The API server default, set so the spec comparison matches.
+				"upgradeConstraintPolicy": "CatalogProvided",
 				"selector": map[string]any{
 					"matchLabels": map[string]any{
 						"olm.operatorframework.io/metadata.name": catalogName,
@@ -207,6 +213,9 @@ func (c *Component) EnsureResources(ctx context.Context, namespace string, image
 	}
 	if err := c.EnsureInstance(ctx, namespace, image, caBundle, identity, &owner); err != nil {
 		return false, "", fmt.Errorf("ensure keycloak instance: %w", err)
+	}
+	if err := c.EnsurePodDisruptionBudget(ctx, namespace, owner); err != nil {
+		return false, "", fmt.Errorf("ensure keycloak pod disruption budget: %w", err)
 	}
 	if gateway == nil {
 		return true, "Keycloak is Ready", nil
@@ -337,8 +346,9 @@ func keycloakInstanceSpec(image string, caBundle resources.CABundleRef, userCAVe
 	usernameSecret := database.EffectiveUsernameSecret()
 	passwordSecret := database.EffectivePasswordSecret()
 	spec := map[string]any{
-		"instances": int64(identityReplicas(identity)),
-		"image":     image,
+		"instances":  int64(identityReplicas(identity)),
+		"image":      image,
+		"scheduling": keycloakScheduling(),
 		"db": map[string]any{
 			"vendor":   string(database.EffectiveVendor()),
 			"host":     database.Host,
@@ -447,6 +457,12 @@ func namespacePeer(namespace string) map[string]any {
 	return map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": namespace}}}
 }
 
+// EnsurePodDisruptionBudget covers the Keycloak pods. The Keycloak Operator
+// creates none, and already spreads the pods across nodes.
+func (c *Component) EnsurePodDisruptionBudget(ctx context.Context, namespace string, owner metav1.OwnerReference) error {
+	return resources.EnsurePodDisruptionBudget(ctx, c.client, namespace, InstanceName, keycloakPodLabels(), owner)
+}
+
 func (c *Component) EnsureHostManagementPolicy(ctx context.Context, namespace string, owner metav1.OwnerReference) error {
 	return resources.EnsureNetworkPolicy(ctx, c.client, namespace, HostPolicyName, keycloakHostManagementPolicySpec(), owner)
 }
@@ -530,13 +546,33 @@ func keycloakTelemetryResourceAttributes(attributes map[string]string) map[strin
 	return merged
 }
 
-// keycloakPodSelector matches the pods the Keycloak Operator runs for the instance.
-func keycloakPodSelector() map[string]any {
-	return map[string]any{"matchLabels": map[string]any{
+// keycloakScheduling prefers one Keycloak pod per node. The Keycloak Operator's
+// default topology spread also keys on zones, so on nodes without a zone label
+// the scheduler ignores it. Setting only the affinity keeps that default.
+func keycloakScheduling() map[string]any {
+	return map[string]any{"affinity": map[string]any{"podAntiAffinity": map[string]any{
+		"preferredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+			"weight":          int64(100),
+			"podAffinityTerm": map[string]any{"labelSelector": keycloakPodSelector(), "topologyKey": "kubernetes.io/hostname"},
+		}},
+	}}}
+}
+
+// keycloakPodLabels match the pods the Keycloak Operator runs for the instance.
+func keycloakPodLabels() map[string]string {
+	return map[string]string{
 		"app":                          "keycloak",
 		"app.kubernetes.io/instance":   InstanceName,
 		"app.kubernetes.io/managed-by": "keycloak-operator",
-	}}
+	}
+}
+
+func keycloakPodSelector() map[string]any {
+	labels := map[string]any{}
+	for key, value := range keycloakPodLabels() {
+		labels[key] = value
+	}
+	return map[string]any{"matchLabels": labels}
 }
 
 func identityReplicas(identity neteye.NetEyeIdentitySpec) int32 {

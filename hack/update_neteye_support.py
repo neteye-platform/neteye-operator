@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 
 VERSION_PATTERN = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)$")
+# Renovate updates the images of the block after this comment only.
+RENOVATE_MARKER = "// The current NetEye line: Renovate updates only the images below."
 
 
 def replace_once(source: str, old: str, new: str, description: str) -> str:
@@ -57,23 +59,25 @@ def update_source(source: str, target_version: str) -> str:
     if map_match is None:
         raise ValueError("could not locate netEyeVersionMap")
 
-    entries = re.findall(
-        r"^\s*(CurrentNetEyeVersion|PreviousNetEyeVersion):\s*(\{[^\n]+\}),?\s*$",
+    blocks = re.findall(
+        rf"(?ms)^(?:\t{re.escape(RENOVATE_MARKER)}\n)?\t\"([0-9]+\.[0-9]+)\": \{{\n(.*?)^\t\}},\n",
         map_match.group(2),
-        re.MULTILINE,
     )
     current_images = [
-        value for name, value in entries if name == "CurrentNetEyeVersion"
+        fields for version, fields in blocks if version == current_version
     ]
-    if len(current_images) != 1:
+    if len(current_images) != 1 or map_match.group(2).count(RENOVATE_MARKER) != 1:
         raise ValueError(
-            "expected exactly one current component image set in netEyeVersionMap"
+            "expected exactly one marked current component image set in netEyeVersionMap"
         )
 
+    # The new line starts from the images of the current one, which stays as
+    # the previous line; Renovate moves to the new line.
     updated_map = (
         f"{map_match.group(1)}"
-        f"\tPreviousNetEyeVersion: {current_images[0]},\n"
-        f"\tCurrentNetEyeVersion:  {current_images[0]},\n"
+        f'\t"{current_version}": {{\n{current_images[0]}\t}},\n'
+        f"\t{RENOVATE_MARKER}\n"
+        f'\t"{target_version}": {{\n{current_images[0]}\t}},\n'
         f"{map_match.group(3)}"
     )
     updated_source = (

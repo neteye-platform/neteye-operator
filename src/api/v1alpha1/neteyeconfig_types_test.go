@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
+	"sort"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -404,7 +407,7 @@ func TestComponentsForVersion(t *testing.T) {
 }
 
 func TestComponentsForVersionEDOTGatewayImageOverride(t *testing.T) {
-	t.Setenv(RelatedImageEDOTGatewayEnv, "registry.example/edot-gateway:dev")
+	t.Setenv(RelatedImageEnv(RelatedImageEDOTGatewayEnv, CurrentNetEyeVersion), "registry.example/edot-gateway:dev")
 
 	components, ok := ComponentsForVersion(CurrentNetEyeVersion)
 	if !ok {
@@ -416,7 +419,7 @@ func TestComponentsForVersionEDOTGatewayImageOverride(t *testing.T) {
 }
 
 func TestComponentsForVersionKeycloakImageOverride(t *testing.T) {
-	t.Setenv(RelatedImageKeycloakEnv, "registry.example/neteye-keycloak:dev")
+	t.Setenv(RelatedImageEnv(RelatedImageKeycloakEnv, CurrentNetEyeVersion), "registry.example/neteye-keycloak:dev")
 
 	components, ok := ComponentsForVersion(CurrentNetEyeVersion)
 	if !ok {
@@ -428,7 +431,7 @@ func TestComponentsForVersionKeycloakImageOverride(t *testing.T) {
 }
 
 func TestComponentsForVersionWhitespaceKeycloakImageOverrideUsesDefault(t *testing.T) {
-	t.Setenv(RelatedImageKeycloakEnv, " \t ")
+	t.Setenv(RelatedImageEnv(RelatedImageKeycloakEnv, CurrentNetEyeVersion), " \t ")
 
 	components, ok := ComponentsForVersion(CurrentNetEyeVersion)
 	if !ok {
@@ -440,7 +443,7 @@ func TestComponentsForVersionWhitespaceKeycloakImageOverrideUsesDefault(t *testi
 }
 
 func TestComponentsForVersionOTelCollectorImageOverride(t *testing.T) {
-	t.Setenv(RelatedImageOTelCollectorEnv, "registry.example/otel-collector:dev")
+	t.Setenv(RelatedImageEnv(RelatedImageOTelCollectorEnv, CurrentNetEyeVersion), "registry.example/otel-collector:dev")
 
 	components, ok := ComponentsForVersion(CurrentNetEyeVersion)
 	if !ok {
@@ -459,6 +462,15 @@ func TestSupportedVersions(t *testing.T) {
 		}
 	}
 	t.Errorf("SupportedVersions() = %v, missing %q", versions, CurrentNetEyeVersion)
+}
+
+// The map is keyed by literal lines, so it must move with the constants.
+func TestVersionMapHoldsExactlyThePreviousAndCurrentLines(t *testing.T) {
+	want := []string{PreviousNetEyeVersion, CurrentNetEyeVersion}
+	sort.Strings(want)
+	if got := SupportedVersions(); !slices.Equal(got, want) {
+		t.Errorf("netEyeVersionMap keys = %v, want %v", got, want)
+	}
 }
 
 func TestEffectiveCABundle(t *testing.T) {
@@ -529,8 +541,8 @@ func TestGeneratedCRDDefaultsUseProcedureGates(t *testing.T) {
 }
 
 func TestComponentsForVersionGuacamoleImageOverrides(t *testing.T) {
-	t.Setenv(RelatedImageGuacamoleEnv, "registry.example/guacamole:dev")
-	t.Setenv(RelatedImageGuacdEnv, "registry.example/guacd:dev")
+	t.Setenv(RelatedImageEnv(RelatedImageGuacamoleEnv, CurrentNetEyeVersion), "registry.example/guacamole:dev")
+	t.Setenv(RelatedImageEnv(RelatedImageGuacdEnv, CurrentNetEyeVersion), "registry.example/guacd:dev")
 
 	components, ok := ComponentsForVersion(CurrentNetEyeVersion)
 	if !ok {
@@ -546,8 +558,8 @@ func TestComponentsForVersionGuacamoleImageOverrides(t *testing.T) {
 
 func TestComponentsForVersionPinsTheGuacamoleImagesByDigest(t *testing.T) {
 	// The defaults, not an override that the test process inherits.
-	t.Setenv(RelatedImageGuacamoleEnv, "")
-	t.Setenv(RelatedImageGuacdEnv, "")
+	t.Setenv(RelatedImageEnv(RelatedImageGuacamoleEnv, CurrentNetEyeVersion), "")
+	t.Setenv(RelatedImageEnv(RelatedImageGuacdEnv, CurrentNetEyeVersion), "")
 	components, ok := ComponentsForVersion(CurrentNetEyeVersion)
 	if !ok {
 		t.Fatalf("ComponentsForVersion(%q) not found", CurrentNetEyeVersion)
@@ -557,5 +569,52 @@ func TestComponentsForVersionPinsTheGuacamoleImagesByDigest(t *testing.T) {
 		if !digest.MatchString(image) {
 			t.Errorf("%s image %q is not pinned by a SHA-256 digest", name, image)
 		}
+	}
+}
+
+func TestComponentsForVersionOverrideAppliesToOneLine(t *testing.T) {
+	t.Setenv(RelatedImageEnv(RelatedImageEDOTGatewayEnv, CurrentNetEyeVersion), "registry.example/edot-gateway:dev")
+
+	previous, ok := ComponentsForVersion(PreviousNetEyeVersion)
+	if !ok {
+		t.Fatalf("ComponentsForVersion(%q) not found", PreviousNetEyeVersion)
+	}
+	if got, want := previous.EDOTGatewayImage, netEyeVersionMap[PreviousNetEyeVersion].EDOTGatewayImage; got != want {
+		t.Errorf("previous line EDOTGatewayImage = %q, want %q", got, want)
+	}
+}
+
+func TestRelatedImagesCoverEveryLineAndOperand(t *testing.T) {
+	images := RelatedImages()
+	if got, want := len(images), len(SupportedVersions())*len(operandImages); got != want {
+		t.Fatalf("got %d related images, want %d", got, want)
+	}
+	names, envs := map[string]bool{}, map[string]bool{}
+	for _, image := range images {
+		if names[image.Name] || envs[image.EnvName] {
+			t.Errorf("duplicate related image %+v", image)
+		}
+		names[image.Name], envs[image.EnvName] = true, true
+	}
+	want := RelatedImage{
+		Name:    "neteye-keycloak-" + strings.ReplaceAll(CurrentNetEyeVersion, ".", "-"),
+		EnvName: RelatedImageEnv(RelatedImageKeycloakEnv, CurrentNetEyeVersion),
+		Image:   netEyeVersionMap[CurrentNetEyeVersion].KeycloakImage,
+	}
+	if !slices.Contains(images, want) {
+		t.Errorf("related images miss %+v", want)
+	}
+}
+
+// Renovate finds the current line by this comment, so it must stay on it.
+func TestRenovateMarkerIsOnTheCurrentLine(t *testing.T) {
+	source, err := os.ReadFile("neteyeconfig_types.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := regexp.MustCompile(`// The current NetEye line: Renovate updates only the images below\.\n\s*"([0-9]+\.[0-9]+)": \{`)
+	matches := marker.FindAllSubmatch(source, -1)
+	if len(matches) != 1 || string(matches[0][1]) != CurrentNetEyeVersion {
+		t.Fatalf("marker matches = %q, want one on %q", matches, CurrentNetEyeVersion)
 	}
 }
