@@ -1,8 +1,10 @@
 rules:
   secrets-inherit:
     ignore:
-      # The common-* wrappers delegate to repo-commons, which authenticates as
-      # the NetEye GitHub App via secrets.NETEYE_APP_PRIVATE_KEY.
+      # These wrappers delegate to repo-commons, which authenticates as the
+      # NetEye GitHub App via secrets.NETEYE_APP_PRIVATE_KEY. Its workflows
+      # declare no secrets, so the key can't be passed explicitly.
+      - backport.yaml
       - common-cron-checks.yaml
       - common-manual-checks.yaml
       - common-pull-request-checks.yaml
