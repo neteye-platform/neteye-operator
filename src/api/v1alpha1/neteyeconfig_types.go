@@ -440,7 +440,9 @@ type NetEyeGatewaySpec struct {
 	ClassName string `json:"className,omitempty"`
 
 	// Annotations are written to spec.infrastructure.annotations on the Gateway.
-	// Use this for implementation-specific settings such as Cilium LB IPAM.
+	// Use this for implementation-specific settings such as Cilium LB IPAM. The
+	// webhook refuses an address in lbipam.cilium.io/ips that the annotations
+	// of the Gateway of a tenant already ask for.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:example={"lbipam.cilium.io/ips":"192.0.2.10"}
 	Annotations map[string]string `json:"annotations,omitempty"`

@@ -51,7 +51,7 @@ func owner() metav1.OwnerReference {
 }
 
 func inputs(services map[string]bool) Inputs {
-	return Inputs{Namespace: testTenant, ClassName: "cilium", IssuerName: testIssuer, Shared: resources.GatewayRef{Namespace: testSharedNamespace, Name: "neteye"}, Services: services}
+	return Inputs{Namespace: testTenant, Name: GatewayName, ClassName: "cilium", IssuerName: testIssuer, Shared: resources.GatewayRef{Namespace: testSharedNamespace, Name: "neteye"}, Services: services}
 }
 
 func get(t *testing.T, c client.Client, gvk schema.GroupVersionKind, namespace, name string) *unstructured.Unstructured {
@@ -210,6 +210,74 @@ func TestTheGatewayHasTheListenerOfTheTenantAndOneForEachEnabledService(t *testi
 	}
 }
 
+func TestTheGatewayHasTheNameTheClassAndTheAnnotationsOfTheTenant(t *testing.T) {
+	c := newClient(t, readyCA()...)
+	in := inputs(nil)
+	in.Name = "tenant-gateway"
+	in.ClassName = "other-class"
+	in.Annotations = map[string]string{"lbipam.cilium.io/ips": "192.0.2.11"}
+	NewComponent(c).Ensure(context.Background(), in, owner())
+
+	gateway := get(t, c, gatewayGVK, testTenant, "tenant-gateway")
+	if class, _, _ := unstructured.NestedString(gateway.Object, "spec", "gatewayClassName"); class != "other-class" {
+		t.Errorf("gatewayClassName = %q, want the class of the tenant", class)
+	}
+	annotations, _, _ := unstructured.NestedStringMap(gateway.Object, "spec", "infrastructure", "annotations")
+	if !reflect.DeepEqual(annotations, in.Annotations) {
+		t.Errorf("infrastructure annotations = %v, want %v", annotations, in.Annotations)
+	}
+	if !absent(t, c, unstructuredOf(gatewayGVK), testTenant, GatewayName) {
+		t.Error("the tenant has a Gateway with the default name too")
+	}
+}
+
+func TestRenamingTheGatewayRemovesTheGatewayWithTheEarlierName(t *testing.T) {
+	// A Gateway of someone else in the tenant namespace stays.
+	foreign := unstructuredOf(gatewayGVK)
+	foreign.SetNamespace(testTenant)
+	foreign.SetName("theirs")
+	c := newClient(t, append(readyCA(), foreign)...)
+	component := NewComponent(c)
+	component.Ensure(context.Background(), inputs(nil), owner())
+	get(t, c, gatewayGVK, testTenant, GatewayName)
+
+	in := inputs(nil)
+	in.Name = "renamed"
+	if outcome := component.Ensure(context.Background(), in, owner()); outcome.Phase == PhaseDegraded {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	get(t, c, gatewayGVK, testTenant, "renamed")
+	if !absent(t, c, unstructuredOf(gatewayGVK), testTenant, GatewayName) {
+		t.Error("the Gateway with the earlier name stays")
+	}
+	get(t, c, gatewayGVK, testTenant, "theirs")
+	// The listeners keep their certificates: their names do not depend on the
+	// name of the Gateway.
+	get(t, c, certificateGVK, testTenant, ListenerCertificateName(TenantListenerName))
+}
+
+// A rename to the name of a Gateway of someone else is refused, and the
+// Gateway of the tenant, which serves the tenant, stays.
+func TestRenamingTheGatewayToAGatewayOfSomeoneElseKeepsTheGateway(t *testing.T) {
+	foreign := unstructuredOf(gatewayGVK)
+	foreign.SetNamespace(testTenant)
+	foreign.SetName("theirs")
+	c := newClient(t, append(readyCA(), foreign)...)
+	component := NewComponent(c)
+	component.Ensure(context.Background(), inputs(nil), owner())
+	get(t, c, gatewayGVK, testTenant, GatewayName)
+
+	in := inputs(nil)
+	in.Name = "theirs"
+	if outcome := component.Ensure(context.Background(), in, owner()); outcome.Phase != PhaseDegraded || !strings.Contains(outcome.Message, "cannot be adopted") {
+		t.Fatalf("outcome = %+v, want the Gateway of someone else refused", outcome)
+	}
+	get(t, c, gatewayGVK, testTenant, GatewayName)
+	if references := get(t, c, gatewayGVK, testTenant, "theirs").GetOwnerReferences(); len(references) != 0 {
+		t.Errorf("the Gateway of someone else has the owners %v, want none", references)
+	}
+}
+
 func TestDisablingAServiceRemovesItsListenerAndCertificate(t *testing.T) {
 	c := newClient(t, readyCA()...)
 	component := NewComponent(c)
@@ -302,6 +370,7 @@ func TestTheCAOfTheTenantDoesNotTakeOverACertificateOfSomeoneElse(t *testing.T) 
 
 func TestTheGatewayRefusesAnInvalidConfiguration(t *testing.T) {
 	for name, change := range map[string]func(*Inputs){
+		"no name":             func(in *Inputs) { in.Name = "" },
 		"no class":            func(in *Inputs) { in.ClassName = "" },
 		"no issuer":           func(in *Inputs) { in.IssuerName = "" },
 		"no shared Gateway":   func(in *Inputs) { in.Shared.Name = "" },

@@ -3,7 +3,11 @@
 
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	"maps"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 const (
 	// TenantNamePrefix starts the name of every tenant. The namespace and the
@@ -67,6 +71,12 @@ type NetEyeTenantSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.matches('[^\\\\P{L}\\\\x{115F}\\\\x{1160}\\\\x{3164}\\\\x{FFA0}]|\\\\p{N}')",message="must contain at least one letter or digit"
 	DisplayName string `json:"displayName"`
 
+	// Gateway configures the Gateway of the tenant, in the namespace of the
+	// tenant. Each field that is unset has its default. Set gateway.managed to
+	// false to manage the Gateway of the tenant outside the operator.
+	// +kubebuilder:validation:Optional
+	Gateway *NetEyeTenantGatewaySpec `json:"gateway,omitempty"`
+
 	// CABundle selects the optional ConfigMap with extra PEM CA certificates
 	// that the components of the tenant trust in addition to their built-in
 	// roots. The ConfigMap lives in the namespace of the tenant and may be
@@ -86,6 +96,92 @@ type NetEyeTenantSpec struct {
 	// come from the release data of the NetEye resource.
 	// +kubebuilder:validation:Optional
 	Alyvix *NetEyeAlyvixSpec `json:"alyvix,omitempty"`
+}
+
+// DefaultTenantGatewayName is the name of the Gateway of a tenant when
+// spec.gateway.name is unset.
+const DefaultTenantGatewayName = "neteye"
+
+// NetEyeTenantGatewaySpec configures the Gateway API Gateway of a tenant. It
+// has the fields of the Gateway of the NetEye resource. The certificates of
+// its listeners are signed with the CA of the tenant, which
+// spec.internalCertificateIssuerRef of the NetEye resource signs.
+type NetEyeTenantGatewaySpec struct {
+	// Managed makes the operator create the Gateway of the tenant, its CA, and
+	// the routes of the services of the tenant. Disable it where the Gateway of
+	// the tenant is managed outside the operator; the operator then deletes the
+	// ones it created. The operator creates them only while it also manages the
+	// Gateway of the NetEye resource.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:default=true
+	Managed *bool `json:"managed,omitempty"`
+
+	// Name is the Gateway name in the namespace of the tenant. The operator
+	// creates the Gateway, and deletes the Gateway that it created with another
+	// name. The Gateway with the new name gets a new address from the load
+	// balancer pool, unless its annotations ask for one, so the clients must
+	// resolve the hostnames of the tenant again. An existing Gateway that this
+	// tenant does not control is rejected and is not changed. The default is
+	// neteye.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:example="neteye"
+	Name string `json:"name,omitempty"`
+
+	// ClassName is the GatewayClass used when the operator creates or reconciles
+	// the Gateway. The default is spec.gateway.className of the NetEye
+	// resource.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:example="cilium"
+	ClassName string `json:"className,omitempty"`
+
+	// Annotations are written to spec.infrastructure.annotations on the
+	// Gateway. Use this for implementation-specific settings such as Cilium LB
+	// IPAM. The Gateway of the tenant does not take the annotations of the
+	// Gateway of the NetEye resource, which can ask for the address of that
+	// Gateway. The webhook refuses an address in lbipam.cilium.io/ips that the
+	// annotations of the Gateway of the NetEye resource or of another tenant
+	// already ask for.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:example={"lbipam.cilium.io/ips":"192.0.2.11"}
+	Annotations map[string]string `json:"annotations,omitempty"`
+}
+
+// EffectiveManaged reports whether the tenant asks the operator to manage its
+// Gateway, defaulting to true for an unset spec.gateway or for objects that
+// bypassed admission defaulting. The operator also requires the Gateway of the
+// NetEye resource to be managed.
+func (s *NetEyeTenantGatewaySpec) EffectiveManaged() bool {
+	return s == nil || s.Managed == nil || *s.Managed
+}
+
+// EffectiveName returns the name of the Gateway of the tenant, applying the
+// default for an unset name.
+func (s *NetEyeTenantGatewaySpec) EffectiveName() string {
+	if s == nil || s.Name == "" {
+		return DefaultTenantGatewayName
+	}
+	return s.Name
+}
+
+// EffectiveClassName returns the GatewayClass of the Gateway of the tenant:
+// its className, or sharedClassName, the class of the Gateway of the NetEye
+// resource, when unset.
+func (s *NetEyeTenantGatewaySpec) EffectiveClassName(sharedClassName string) string {
+	if s == nil || s.ClassName == "" {
+		return sharedClassName
+	}
+	return s.ClassName
+}
+
+// EffectiveAnnotations returns a copy of the annotations of the Gateway of
+// the tenant.
+func (s *NetEyeTenantGatewaySpec) EffectiveAnnotations() map[string]string {
+	if s == nil {
+		return nil
+	}
+	return maps.Clone(s.Annotations)
 }
 
 // NetEyeAlyvixSpec configures the Alyvix feature module of a tenant. While it
@@ -154,7 +250,10 @@ func (s *NetEyeTenantSpec) EffectiveCABundle() NetEyeConfigMapKeySelector {
 }
 
 // NetEyeTenantStatus defines the observed state of a NetEye tenant. It has the
-// same fields as the status of the NetEye resource, apart from the services.
+// same fields as the status of the NetEye resource. Its services are the
+// components of the tenant that serve something: the Gateway and the RDP
+// access. The namespace of the tenant has no entry; status.message names it
+// when it is not ready.
 type NetEyeTenantStatus struct {
 	// Phase is the aggregate lifecycle state of the tenant.
 	Phase NetEyePhase `json:"phase,omitempty"`
@@ -172,6 +271,51 @@ type NetEyeTenantStatus struct {
 	// required NetEyeProcedureGates. The NetEye resource can upgrade only when
 	// every tenant has completed its version.
 	CurrentVersion string `json:"currentVersion,omitempty"`
+
+	// ServicesStatus reports observed state for the Gateway and the RDP access
+	// of the tenant, in the same form as the services of the NetEye resource.
+	// A reconciliation that stops before it reaches them reports them as
+	// Unknown.
+	ServicesStatus NetEyeTenantServicesStatus `json:"servicesStatus,omitempty"`
+}
+
+// NetEyeTenantServicesStatus groups the observed state of the Gateway and the
+// RDP access of a tenant.
+type NetEyeTenantServicesStatus struct {
+	// Gateway reports the observed state of the Gateway of the tenant. It is
+	// Disabled once the Gateway is managed outside the operator, by
+	// spec.gateway.managed of the tenant or of the NetEye resource, and the
+	// operator has removed the Gateway that it created. While the removal
+	// fails, it is Failed.
+	Gateway *NetEyeServiceStatus `json:"gateway,omitempty"`
+
+	// Alyvix reports the observed state of the RDP access to the Alyvix
+	// sessions. It is Disabled once the tenant does not enable the Alyvix
+	// feature module and the operator has removed the RDP access. While the
+	// removal fails, it is Failed.
+	Alyvix *NetEyeAlyvixStatus `json:"alyvix,omitempty"`
+}
+
+// NetEyeAlyvixStatus reports observed state for the RDP access to the Alyvix
+// sessions of a tenant.
+type NetEyeAlyvixStatus struct {
+	// Status is the observed state of the RDP access.
+	Status ServiceState `json:"status,omitempty"`
+
+	// Guacamole reports the observed state of the Guacamole web application:
+	// its Deployment as the reconciliation reads it. It is not ready while the
+	// cache of the operator still shows the Deployment as it was before the
+	// operator wrote it. It is set by every reconciliation that reaches the
+	// workloads of the RDP access, also by one that stops before it applies
+	// the Deployment. It is absent while the RDP access is disabled, and while
+	// the reconciliation stops earlier: the NetEye resource is missing or
+	// cannot be read, its version is not supported, or the tenant waits for
+	// the procedure gates of the RDP access.
+	Guacamole *NetEyeServiceStatus `json:"guacamole,omitempty"`
+
+	// Guacd reports the observed state of guacd, which connects to the RDP
+	// server of the Alyvix node. It is set like guacamole.
+	Guacd *NetEyeServiceStatus `json:"guacd,omitempty"`
 }
 
 // +kubebuilder:object:root=true

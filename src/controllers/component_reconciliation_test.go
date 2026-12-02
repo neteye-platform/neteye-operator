@@ -6,6 +6,7 @@ package controllers
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -126,6 +127,63 @@ func TestLifecycleGraphValidationAndEligibility(t *testing.T) {
 	results["identity"] = ready
 	if got := ids(g.eligible(results)); !reflect.DeepEqual(got, []componentID{"alerts", "identity", "telemetry"}) {
 		t.Errorf("eligible after ready = %v", got)
+	}
+}
+
+// A node that runs after another one comes later in a pass, but does not wait
+// for it to be ready.
+func TestLifecycleGraphRunsANodeAfterAnotherWithoutWaitingForIt(t *testing.T) {
+	for want, nodes := range map[string][]lifecycleNode{
+		"runs after unknown node": {{ID: "a", After: []componentID{"missing"}}},
+		"runs after node":         {{ID: "a"}, {ID: "b", After: []componentID{"a", "a"}}},
+		"contains a cycle":        {{ID: "a", After: []componentID{"b"}}, {ID: "b", Dependencies: []componentID{"a"}}},
+	} {
+		if _, err := newLifecycleGraph(nodes); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("graph %v: error = %v, want one that says %q", nodes, err, want)
+		}
+	}
+	// The graph keeps its own copy of After: a caller that changes the slice
+	// afterwards does not change the order.
+	after := []componentID{"b"}
+	copied, err := newLifecycleGraph([]lifecycleNode{{ID: "a", After: after}, {ID: "b"}})
+	if err != nil {
+		t.Fatalf("new graph: %v", err)
+	}
+	after[0] = "a"
+	if got := ids(copied.orderedNodes()); !reflect.DeepEqual(got, []componentID{"b", "a"}) {
+		t.Errorf("order = %v, want a after b even after the caller changed its slice", got)
+	}
+	g, err := newLifecycleGraph([]lifecycleNode{
+		{ID: "a", After: []componentID{"b"}},
+		{ID: "b"},
+		{ID: "c", Dependencies: []componentID{"b"}, After: []componentID{"b"}},
+	})
+	if err != nil {
+		t.Fatalf("new graph: %v", err)
+	}
+	if got := ids(g.orderedNodes()); !reflect.DeepEqual(got, []componentID{"b", "a", "c"}) {
+		t.Errorf("order = %v, want a after b although a comes first by name", got)
+	}
+	progressing, err := progressingResult("b", "Waiting", "waiting", time.Second)
+	if err != nil {
+		t.Fatalf("progressing result: %v", err)
+	}
+	if got := ids(g.eligible(map[componentID]componentResult{"b": progressing})); !reflect.DeepEqual(got, []componentID{"b", "a"}) {
+		t.Errorf("eligible = %v, want a eligible while b is not ready, and c blocked", got)
+	}
+}
+
+func TestTenantRDPAccessRunsAfterTheGatewayWithoutWaitingForIt(t *testing.T) {
+	g, err := newLifecycleGraph(tenantLifecycleNodes(alyvixTenant(testTenant, true)))
+	if err != nil {
+		t.Fatalf("new graph: %v", err)
+	}
+	if got := ids(g.orderedNodes()); !reflect.DeepEqual(got, []componentID{tenantNamespaceComponentID, tenantGatewayComponentID, tenantAlyvixRDPComponentID}) {
+		t.Errorf("order = %v, want the RDP access after the Gateway", got)
+	}
+	blocking, err := g.blockingDependencies(tenantAlyvixRDPComponentID, map[componentID]componentResult{tenantNamespaceComponentID: {ID: tenantNamespaceComponentID, State: componentStateReady}})
+	if err != nil || len(blocking) != 0 {
+		t.Errorf("blocking dependencies = %v, %v, want none while the Gateway is not ready", blocking, err)
 	}
 }
 

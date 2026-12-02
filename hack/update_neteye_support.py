@@ -134,15 +134,21 @@ def update_repository(repo_root: Path, target_version: str) -> bool:
     )
     catalog_path.write_text(catalog, encoding="utf-8")
 
-    sample_path = repo_root / "src/config/samples/neteye_v1alpha1_neteye.yaml"
-    sample = sample_path.read_text(encoding="utf-8")
-    sample = replace_once(
-        sample,
-        f'version: "{current_version}"',
-        f'version: "{target_version}"',
-        "NetEye sample version",
-    )
-    sample_path.write_text(sample, encoding="utf-8")
+    # A new NetEye resource or tenant must use the current version, so the
+    # samples follow it.
+    for sample_name, description in (
+        ("neteye_v1alpha1_neteye.yaml", "NetEye sample version"),
+        ("neteye_v1alpha1_neteyetenant.yaml", "NetEyeTenant sample version"),
+    ):
+        sample_path = repo_root / "src/config/samples" / sample_name
+        sample = sample_path.read_text(encoding="utf-8")
+        sample = replace_once(
+            sample,
+            f'version: "{current_version}"',
+            f'version: "{target_version}"',
+            description,
+        )
+        sample_path.write_text(sample, encoding="utf-8")
 
     csv_metadata_path = repo_root / "src/config/manifests/patches/metadata.yaml"
     csv_metadata = csv_metadata_path.read_text(encoding="utf-8")

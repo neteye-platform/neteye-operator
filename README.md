@@ -40,11 +40,33 @@ only required while the Gateway is managed. Route traffic yourself to the
 
 ### Gateway of a tenant
 
-Each `NetEyeTenant` has its own Gateway `neteye`, in its namespace, with the
-GatewayClass of the `NetEye` resource, so the listeners and their limits are
-not shared between the tenants. The services of a tenant have the hostname
-`<service>.tenant-<tenant>.neteyelocal`, where `<tenant>` is the name of the
-tenant namespace without the prefix `neteye-tenant-`.
+Each `NetEyeTenant` has its own Gateway, in its namespace, so the listeners
+and their limits are not shared between the tenants. The services of a tenant
+have the hostname `<service>.tenant-<tenant>.neteyelocal`, where `<tenant>` is
+the name of the tenant namespace without the prefix `neteye-tenant-`.
+
+`spec.gateway` of the `NetEyeTenant` has the fields of `spec.gateway` of the
+`NetEye` resource. Each of them is optional:
+
+```yaml
+spec:
+  gateway:
+    # Default true. The operator creates the Gateway of the tenant only while
+    # it also manages the Gateway of the NetEye resource.
+    managed: true
+    # Default neteye.
+    name: neteye
+    # Default spec.gateway.className of the NetEye resource.
+    className: cilium
+    # Default none: the annotations of the NetEye resource are for the shared
+    # Gateway only.
+    annotations:
+      lbipam.cilium.io/ips: 192.0.2.11
+```
+
+The certificates of the Gateway of the tenant are always signed through
+`spec.internalCertificateIssuerRef` of the `NetEye` resource: the tenant does
+not select the Issuer.
 
 - The Gateway always has the HTTPS listener `tenant`, on the domain of the
   tenant `tenant-<tenant>.neteyelocal`, and one HTTPS listener for each service
@@ -66,29 +88,44 @@ tenant namespace without the prefix `neteye-tenant-`.
   listeners, through the chain of the CA of the tenant, which the Gateway
   sends: a client that limits the depth of the chain must allow 2, as the web
   server of NetEye does.
-- The Gateway gets its address from the load balancer pool: the annotations of
-  `spec.gateway` are for the shared Gateway only. It is created only after the
-  shared Gateway has its address, so the pool cannot give that address to a
-  tenant.
+- Without annotations of its own, the Gateway gets its address from the load
+  balancer pool: the annotations of `spec.gateway` of the `NetEye` resource
+  are for the shared Gateway only. It is created only after the shared Gateway
+  has its address, so the pool cannot give that address to a tenant. The
+  admission webhooks refuse an address that the annotations of a Gateway ask
+  for when the annotations of another Gateway, of the `NetEye` resource or of
+  another tenant, already ask for it. They compare only the annotations: an
+  address that the pool gave to a Gateway without annotations is not checked,
+  so do not ask for it either.
 - The operator publishes no DNS record. The Gateway reports its address in
   `status.addresses`, and each listener names its hostname. Resolve the
   hostnames to that address on the clients of the services, for example in
   `/etc/hosts`:
 
   ```sh
-  kubectl -n <namespace> get gateway neteye \
+  kubectl -n <namespace> get gateway <gateway name> \
     -o jsonpath='{.spec.listeners[?(@.name=="guacamole")].hostname} {.status.addresses[0].value}'
   ```
 
   On NetEye, the setup of the Alyvix module does it for Guacamole on every
-  node.
-- Disabling a service removes its listener and its certificate. Deleting the
-  tenant removes the Gateway, the certificates with their Secrets, the Issuer
-  and the CA of the tenant in both namespaces.
+  node. It reads the Gateway from the route `alyvix-guacamole` of the tenant,
+  so it also finds a renamed Gateway.
+- Disabling a service removes its listener and its certificate. Renaming the
+  Gateway creates the Gateway with the new name and removes the one with the
+  earlier name. The renamed Gateway gets a new address from the load balancer
+  pool, unless its annotations ask for one, and the clients keep resolving the
+  hostnames to the earlier address: resolve them again. On NetEye, run
+  `neteye install` again, so the setup of the Alyvix module resolves the
+  hostname of Guacamole to the new address; an annotation that asks for
+  another address needs the same. Deleting the tenant removes the Gateway, the
+  certificates with their Secrets, the Issuer and the CA of the tenant in both
+  namespaces.
 
-With `spec.gateway.managed: false` the operator creates neither the Gateway of
-a tenant nor its CA nor the routes of the services: route traffic to the
-Services of the tenant namespace yourself.
+With `spec.gateway.managed: false`, in the `NetEye` resource for every tenant
+or in a `NetEyeTenant` for that tenant only, the operator creates neither the
+Gateway of a tenant nor its CA nor the routes of the services, and deletes the
+ones it created: route traffic to the Services of the tenant namespace
+yourself.
 
 ### Alyvix RDP access
 
@@ -135,7 +172,8 @@ access is on `guacamole.tenant-<tenant>.neteyelocal`, on the listener
   may connect to the RDP ports on any address. Apart from DNS, the web
   application reaches only guacd on TCP port 4822.
 
-With `spec.gateway.managed: false` no route is created: route traffic to the
+With `spec.gateway.managed: false`, in the `NetEye` resource or in the
+`NetEyeTenant`, no route is created: route traffic to the
 `alyvix-guacamole` Service (port 8080) of the tenant namespace yourself.
 
 ### Procedure gates

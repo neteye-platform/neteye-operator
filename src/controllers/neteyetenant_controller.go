@@ -51,6 +51,17 @@ const (
 	// with the CA of the tenant that signs the certificates of its listeners.
 	// The services of the tenant expose themselves through it.
 	tenantGatewayComponentID componentID = "gateway"
+
+	// alyvixDisabledReason is the reason of the RDP access once it is removed
+	// because the tenant does not enable Alyvix.
+	alyvixDisabledReason = "Disabled"
+
+	// gatewayUnmanagedReason is the reason of the Gateway of the tenant once
+	// it is removed because the Gateway is managed outside the operator.
+	gatewayUnmanagedReason = "Unmanaged"
+	// gatewayNotConfiguredReason is the reason of the Gateway of the tenant
+	// when the operator runs without the component of the Gateways.
+	gatewayNotConfiguredReason = "NotConfigured"
 )
 
 var tenantNamePattern = regexp.MustCompile(neteye.TenantNamePattern)
@@ -134,6 +145,10 @@ func (r *NetEyeTenantReconciler) Reconcile(ctx context.Context, req ctrl.Request
 func (r *NetEyeTenantReconciler) reconcileTenant(ctx context.Context, tenant *neteye.NetEyeTenant) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	version := tenant.Spec.Version
+	// As for the NetEye resource, the services report only what this pass
+	// observes: a pass that stops before the components leaves them Unknown,
+	// not as an earlier pass saw them.
+	tenant.Status.ServicesStatus = unknownTenantServicesStatus()
 	failed := func(message string) (ctrl.Result, error) {
 		setTenantPhase(tenant, neteye.PhaseFailed, message)
 		log.Error(nil, "NetEyeTenant cannot be reconciled", "reason", message, "requeueAfter", r.failureRequeue())
@@ -166,7 +181,12 @@ func (r *NetEyeTenantReconciler) reconcileTenant(ctx context.Context, tenant *ne
 		}
 	}
 	if controllerutil.AddFinalizer(tenant, NetEyeTenantFinalizer) {
-		if err := r.Update(ctx, tenant); err != nil {
+		// Update reads back the stored status, which would replace the status
+		// of this pass, the reset of the services included.
+		status := *tenant.Status.DeepCopy()
+		err := r.Update(ctx, tenant)
+		tenant.Status = status
+		if err != nil {
 			setTenantPhase(tenant, neteye.PhaseFailed, fmt.Sprintf("failed to add the finalizer: %v", err))
 			return ctrl.Result{}, fmt.Errorf("add NetEyeTenant finalizer: %w", err)
 		}
@@ -216,6 +236,7 @@ func (r *NetEyeTenantReconciler) reconcileTenant(ctx context.Context, tenant *ne
 	phase, message := tenantComponentPhase(results)
 	phase, message = tenantLifecyclePhase(tenant, procedure, phase, message)
 	setTenantPhase(tenant, phase, message)
+	setServicesStatus(tenant, results)
 
 	requeueAfter := earliestComponentRequeue(results)
 	if requeueAfter == 0 {
@@ -256,9 +277,11 @@ func (r *NetEyeTenantReconciler) netEyeCompleted(ctx context.Context, version st
 // while the tenant enables Alyvix: its removal must not wait for it, so a
 // disabled RDP access is removed on every pass. It does not wait for the
 // Gateway, so its workloads start while the Gateway gets ready: it is ready
-// itself only when the Gateway has programmed its listener.
+// itself only when the Gateway has programmed its listener. It runs after the
+// Gateway, so its route moves in the same pass to a Gateway that the pass
+// creates or renames, instead of staying on a Gateway that the pass deletes.
 func tenantLifecycleNodes(tenant *neteye.NetEyeTenant) []lifecycleNode {
-	rdp := lifecycleNode{ID: tenantAlyvixRDPComponentID}
+	rdp := lifecycleNode{ID: tenantAlyvixRDPComponentID, After: []componentID{tenantGatewayComponentID}}
 	if tenant.Spec.AlyvixEnabled() {
 		rdp.Dependencies = []componentID{tenantNamespaceComponentID}
 	}
@@ -275,13 +298,21 @@ func tenantServices(tenant *neteye.NetEyeTenant) map[string]bool {
 	return map[string]bool{alyvix.ServiceName: tenant.Spec.AlyvixEnabled()}
 }
 
+// tenantGatewayManaged reports whether the operator manages the Gateway of the
+// tenant: both the NetEye resource and the tenant must ask for it. The Gateway
+// of the tenant needs the Gateway and the Issuer of the NetEye resource, which
+// it has only while the operator manages its Gateway.
+func tenantGatewayManaged(ne *neteye.NetEye, tenant *neteye.NetEyeTenant) bool {
+	return ne.Spec.Gateway.EffectiveManaged() && tenant.Spec.Gateway.EffectiveManaged()
+}
+
 // reconcileGateway keeps the Gateway of the tenant, with a listener for the
 // domain of the tenant and one for each service that the tenant enables. With
-// the Gateways managed outside the operator, it removes the Gateway of the
-// tenant and its CA.
+// the Gateway of the tenant managed outside the operator, it removes the
+// Gateway of the tenant and its CA.
 func (r *NetEyeTenantReconciler) reconcileGateway(ctx context.Context, tenant *neteye.NetEyeTenant) (componentResult, error) {
 	if r.GatewayComponent == nil {
-		return readyResult(tenantGatewayComponentID, "NotConfigured", "The operator does not manage the Gateways of the tenants")
+		return readyResult(tenantGatewayComponentID, gatewayNotConfiguredReason, "The operator does not manage the Gateways of the tenants")
 	}
 	owner := resources.OwnerReference(neteye.GroupVersion.String(), "NetEyeTenant", tenant)
 	ne, err := r.netEye(ctx)
@@ -291,21 +322,28 @@ func (r *NetEyeTenantReconciler) reconcileGateway(ctx context.Context, tenant *n
 	if ne == nil {
 		return progressingResult(tenantGatewayComponentID, "WaitingForNetEye", fmt.Sprintf("waiting for the NetEye resource in namespace %q, which selects the Gateway class and the certificate Issuer", neteye.NetEyeNamespace), r.progressingRequeue())
 	}
-	if !ne.Spec.Gateway.EffectiveManaged() {
+	if !tenantGatewayManaged(ne, tenant) {
 		if err := r.GatewayComponent.Delete(ctx, tenant.Namespace, tenantServices(tenant), owner); err != nil {
 			return degradedResult(tenantGatewayComponentID, "DeleteFailed", fmt.Sprintf("failed to remove the Gateway of the tenant: %v", err), r.failureRequeue(), err)
 		}
-		return readyResult(tenantGatewayComponentID, "Unmanaged", "The Gateways are managed outside the operator")
+		if !ne.Spec.Gateway.EffectiveManaged() {
+			return readyResult(tenantGatewayComponentID, gatewayUnmanagedReason, "The Gateways are managed outside the operator")
+		}
+		return readyResult(tenantGatewayComponentID, gatewayUnmanagedReason, "The Gateway of the tenant is managed outside the operator")
 	}
 	// The Gateway of the tenant has the class of the Gateway of the NetEye
-	// resource. Its annotations are not for the Gateways of the tenants: they
-	// can ask for the address of the shared one.
+	// resource unless the tenant selects another one. The annotations of the
+	// Gateway of the NetEye resource are not for the Gateways of the tenants:
+	// they can ask for the address of the shared one.
+	gateway := tenant.Spec.Gateway
 	outcome := r.GatewayComponent.Ensure(ctx, tenantgateway.Inputs{
-		Namespace:  tenant.Namespace,
-		ClassName:  ne.Spec.Gateway.ClassName,
-		IssuerName: ne.Spec.InternalCertificateIssuerRef,
-		Shared:     resources.GatewayRef{Namespace: ne.Namespace, Name: ne.Spec.Gateway.Name},
-		Services:   tenantServices(tenant),
+		Namespace:   tenant.Namespace,
+		Name:        gateway.EffectiveName(),
+		ClassName:   gateway.EffectiveClassName(ne.Spec.Gateway.ClassName),
+		Annotations: gateway.EffectiveAnnotations(),
+		IssuerName:  ne.Spec.InternalCertificateIssuerRef,
+		Shared:      resources.GatewayRef{Namespace: ne.Namespace, Name: ne.Spec.Gateway.Name},
+		Services:    tenantServices(tenant),
 	}, owner)
 	switch outcome.Phase {
 	case tenantgateway.PhaseReady:
@@ -366,7 +404,7 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 				return degradedResult(tenantAlyvixRDPComponentID, "DeleteFailed", fmt.Sprintf("failed to remove the RDP access: %v", err), r.failureRequeue(), err)
 			}
 		}
-		return readyResult(tenantAlyvixRDPComponentID, "Disabled", "The Alyvix feature module is not enabled for the tenant")
+		return readyResult(tenantAlyvixRDPComponentID, alyvixDisabledReason, "The Alyvix feature module is not enabled for the tenant")
 	}
 	ne, err := r.netEye(ctx)
 	if err != nil {
@@ -380,15 +418,28 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 		message := fmt.Sprintf("unsupported NetEye version '%s'; supported versions are: %v", ne.Spec.Version, neteye.SupportedVersions())
 		return degradedResult(tenantAlyvixRDPComponentID, "UnsupportedVersion", message, r.failureRequeue(), fmt.Errorf("%s", message))
 	}
+	// The Gateway of the tenant has the listener of the RDP access.
+	gatewayName := ""
+	if tenantGatewayManaged(ne, tenant) && r.GatewayComponent != nil {
+		gatewayName = tenant.Spec.Gateway.EffectiveName()
+	}
 	outcome := r.RDPComponent.Ensure(ctx, alyvix.RDPInputs{
 		Namespace:      tenant.Namespace,
 		GuacamoleImage: components.GuacamoleImage,
 		GuacdImage:     components.GuacdImage,
 		Ports:          tenant.Spec.Alyvix.EffectiveRDPPorts(),
 		CABundle:       caBundleRefForTenant(tenant),
-		// The Gateway of the tenant has the listener of the RDP access.
-		ManagedGateway: ne.Spec.Gateway.EffectiveManaged() && r.GatewayComponent != nil,
+		GatewayName:    gatewayName,
 	}, owner)
+	// The workloads are reported by every pass that reconciles the RDP
+	// access, also by one that stops before it applies them: a Deployment that
+	// the last pass wrote and the cache does not show yet is not ready.
+	guacamole, guacd := r.RDPComponent.Workloads(ctx, tenant.Namespace)
+	if tenant.Status.ServicesStatus.Alyvix == nil {
+		tenant.Status.ServicesStatus.Alyvix = &neteye.NetEyeAlyvixStatus{Status: neteye.ServiceStateUnknown}
+	}
+	tenant.Status.ServicesStatus.Alyvix.Guacamole = workloadServiceStatus(guacamole, components.GuacamoleImage)
+	tenant.Status.ServicesStatus.Alyvix.Guacd = workloadServiceStatus(guacd, components.GuacdImage)
 	switch outcome.Phase {
 	case alyvix.PhaseReady:
 		return readyResult(tenantAlyvixRDPComponentID, outcome.Reason, outcome.Message)
@@ -545,9 +596,73 @@ func setTenantPhase(tenant *neteye.NetEyeTenant, phase neteye.NetEyePhase, messa
 	tenant.Status.Message = message
 }
 
+// unknownTenantServicesStatus is the status of the services before a pass
+// observes them.
+func unknownTenantServicesStatus() neteye.NetEyeTenantServicesStatus {
+	return neteye.NetEyeTenantServicesStatus{
+		Gateway: &neteye.NetEyeServiceStatus{Status: neteye.ServiceStateUnknown},
+		Alyvix:  &neteye.NetEyeAlyvixStatus{Status: neteye.ServiceStateUnknown},
+	}
+}
+
+// setServicesStatus records the observed state of the Gateway and the RDP
+// access of the tenant, as the NetEye resource does for its services. Both
+// follow their component results, so a component that fails to remove itself,
+// or that waits for another one, is not reported as disabled or ready. A
+// component that the operator does not run is Disabled, as a disabled service
+// of the NetEye resource is: the Gateway once it is removed because it is
+// managed outside the operator, or when the operator does not manage the
+// Gateways at all, and the RDP access once it is removed. The workloads of the
+// RDP access are those that reconcileAlyvixRDP recorded in this pass, if it
+// reached them.
+func setServicesStatus(tenant *neteye.NetEyeTenant, results map[componentID]componentResult) {
+	services := &tenant.Status.ServicesStatus
+	if result, ok := results[tenantGatewayComponentID]; ok {
+		state := serviceStateOf(result)
+		if result.State == componentStateReady && (result.Reason == gatewayUnmanagedReason || result.Reason == gatewayNotConfiguredReason) {
+			state = neteye.ServiceStateDisabled
+		}
+		services.Gateway = &neteye.NetEyeServiceStatus{Status: state, Message: result.Message}
+	}
+	if result, ok := results[tenantAlyvixRDPComponentID]; ok {
+		state := serviceStateOf(result)
+		if result.State == componentStateReady && result.Reason == alyvixDisabledReason {
+			state = neteye.ServiceStateDisabled
+		}
+		if services.Alyvix == nil {
+			services.Alyvix = &neteye.NetEyeAlyvixStatus{}
+		}
+		services.Alyvix.Status = state
+	}
+}
+
+func workloadServiceStatus(workload alyvix.WorkloadStatus, image string) *neteye.NetEyeServiceStatus {
+	state := neteye.ServiceStateNotReady
+	switch workload.Phase {
+	case alyvix.PhaseReady:
+		state = neteye.ServiceStateReady
+	case alyvix.PhaseDegraded:
+		state = neteye.ServiceStateFailed
+	}
+	return &neteye.NetEyeServiceStatus{Status: state, Message: workload.Message, ResolvedImage: image}
+}
+
+// serviceStateOf maps the state of a component to the state of a service.
+func serviceStateOf(result componentResult) neteye.ServiceState {
+	switch result.State {
+	case componentStateReady:
+		return neteye.ServiceStateReady
+	case componentStateDegraded:
+		return neteye.ServiceStateFailed
+	case componentStateProgressing, componentStateBlocked:
+		return neteye.ServiceStateNotReady
+	}
+	return neteye.ServiceStateUnknown
+}
+
 // tenantComponentPhase derives the phase from the component results. The
-// tenant has no per-component status, so the message names the components
-// that are not ready and says why. Names are sorted, so the message does not
+// message names the components that are not ready and says why; the
+// per-component status has the details. Names are sorted, so the message does not
 // change from one reconciliation to the next while the state stays the same.
 func tenantComponentPhase(results map[componentID]componentResult) (neteye.NetEyePhase, string) {
 	ids := make([]string, 0, len(results))
