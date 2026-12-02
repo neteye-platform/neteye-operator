@@ -6,7 +6,14 @@ from hack.update_neteye_support import update_repository, update_source
 
 SOURCE = """\
 var netEyeVersionMap = map[string]NetEyeComponents{
-\tCurrentNetEyeVersion: {KeycloakImage: "keycloak:1", OTelCollectorImage: "otel:1", EDOTGatewayImage: "gateway:1"},
+\t"4.49": {
+\t\tKeycloakImage: "keycloak:0",
+\t},
+\t// The current NetEye line: Renovate updates only the images below.
+\t"4.50": {
+\t\tKeycloakImage: "keycloak:1",
+\t\tEDOTGatewayImage: "gateway:1",
+\t},
 }
 
 const (
@@ -22,16 +29,29 @@ class UpdateSourceTest(unittest.TestCase):
 
         self.assertIn('PreviousNetEyeVersion = "4.50"', updated)
         self.assertIn('CurrentNetEyeVersion  = "4.51"', updated)
+        self.assertNotIn('"4.49": {', updated)
         self.assertEqual(updated.count('KeycloakImage: "keycloak:1"'), 2)
-        self.assertIn("PreviousNetEyeVersion: {KeycloakImage:", updated)
-        self.assertIn("CurrentNetEyeVersion:  {KeycloakImage:", updated)
+        self.assertNotIn("keycloak:0", updated)
+        self.assertIn(
+            '\t// The current NetEye line: Renovate updates only the images below.\n\t"4.51": {\n',
+            updated,
+        )
+        self.assertEqual(updated.count("Renovate updates only"), 1)
 
     def test_second_advance_drops_the_older_supported_entry(self) -> None:
         updated = update_source(update_source(SOURCE, "4.51"), "4.52")
 
         self.assertIn('PreviousNetEyeVersion = "4.51"', updated)
         self.assertIn('CurrentNetEyeVersion  = "4.52"', updated)
-        self.assertEqual(updated.count("NetEyeVersion:"), 2)
+        self.assertEqual(updated.count('": {'), 2)
+        self.assertIn('"4.51": {', updated)
+        self.assertIn('"4.52": {', updated)
+
+    def test_rejects_a_map_without_the_renovate_marker(self) -> None:
+        with self.assertRaises(ValueError):
+            update_source(
+                SOURCE.replace("Renovate updates only", "Renovate skips"), "4.51"
+            )
 
     def test_rejects_current_or_older_version(self) -> None:
         self.assertEqual(update_source(SOURCE, "4.50"), SOURCE)
