@@ -88,6 +88,9 @@ func (c *OTelCollectorComponent) Ensure(ctx context.Context, namespace string, s
 	if err := resources.EnsureDeployment(ctx, c.client, collectorDeployment(namespace, spec, image, caBundle, issuer, apiKey, string(encodedEndpoints), versions), owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
+	if err := resources.EnsurePodDisruptionBudget(ctx, c.client, namespace, DeploymentName, map[string]string{"app": collectorAppLabel}, owner); err != nil {
+		return degradedOutcome(ReasonReconcileFailed, "", err)
+	}
 	if err := deleteOwnedResources(ctx, c.client, namespace, owner, collectorLegacyInventory()); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
@@ -188,6 +191,7 @@ func collectorDeployment(namespace string, spec *neteye.NetEyeOtelCollectorSpec,
 	mode := int32(0o440)
 	replicas := spec.EffectiveReplicas()
 	return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: DeploymentName, Namespace: namespace}, Spec: appsv1.DeploymentSpec{Replicas: ptr.To(replicas), Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations}, Spec: corev1.PodSpec{
+		Affinity:   resources.PreferSpreadAcrossNodes(labels),
 		Containers: []corev1.Container{{Name: "otel-collector", Image: image, Args: []string{"--config", "/etc/otel/config.yaml"}, Ports: collectorPorts(), Env: []corev1.EnvVar{{Name: "SSL_CERT_DIR", Value: "/etc/ssl/certs:" + userCAMountPath}, {Name: "OIDC_ISSUER", Value: oidcIssuer}, {Name: "ELASTICSEARCH_ENDPOINTS", Value: elasticsearchEndpoints}, {Name: "ELASTICSEARCH_API_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: apiKeySecret.Name}, Key: apiKeySecret.Key}}}}, VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/etc/otel", ReadOnly: true}, {Name: "root-ca", MountPath: rootCAMountPath, ReadOnly: true}, {Name: resources.UserCABundleVolumeName, MountPath: userCAMountPath, ReadOnly: true}, {Name: "basic-auth", MountPath: "/etc/otel/basicauth", ReadOnly: true}}, StartupProbe: healthProbe(5, 30), ReadinessProbe: healthProbe(10, 3), LivenessProbe: healthProbe(10, 3)}},
 		Volumes:    []corev1.Volume{{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: ConfigMapName}, Items: []corev1.KeyToPath{{Key: "otel-collector-config.yaml", Path: "config.yaml"}}}}}, {Name: resources.UserCABundleVolumeName, VolumeSource: resources.UserCABundleVolumeSource(caBundle)}, {Name: "root-ca", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: spec.EffectiveRootCASecretName(), Items: []corev1.KeyToPath{{Key: "tls.crt", Path: "ca.crt"}}}}}, {Name: "basic-auth", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: spec.EffectiveBasicAuthSecretName(), DefaultMode: &mode}}}},
 	}}}}

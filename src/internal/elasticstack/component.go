@@ -49,6 +49,7 @@ func collectorResourceInventory() []managedResource {
 	return []managedResource{
 		{schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, ConfigMapName},
 		{schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}, DeploymentName},
+		{resources.PodDisruptionBudgetGVK(), DeploymentName},
 		{schema.GroupVersionKind{Version: "v1", Kind: "Service"}, ServiceName},
 		{schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "GRPCRoute"}, GRPCRouteName},
 		{schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}, HTTPRouteName},
@@ -63,6 +64,7 @@ func edotGatewayResourceInventory() []managedResource {
 	return []managedResource{
 		{schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, EDOTGatewayConfigMapName},
 		{schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}, EDOTGatewayDeploymentName},
+		{resources.PodDisruptionBudgetGVK(), EDOTGatewayDeploymentName},
 		{schema.GroupVersionKind{Version: "v1", Kind: "Service"}, EDOTGatewayServiceName},
 		{resources.NetworkPolicyGVK(), EDOTGatewayIngressPolicyName},
 		{resources.NetworkPolicyGVK(), EDOTGatewayEgressPolicyName},
