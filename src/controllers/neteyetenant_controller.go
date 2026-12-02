@@ -55,6 +55,13 @@ const (
 	// alyvixDisabledReason is the reason of the RDP access once it is removed
 	// because the tenant does not enable Alyvix.
 	alyvixDisabledReason = "Disabled"
+
+	// gatewayUnmanagedReason is the reason of the Gateway of the tenant once
+	// it is removed because the Gateway is managed outside the operator.
+	gatewayUnmanagedReason = "Unmanaged"
+	// gatewayNotConfiguredReason is the reason of the Gateway of the tenant
+	// when the operator runs without the component of the Gateways.
+	gatewayNotConfiguredReason = "NotConfigured"
 )
 
 var tenantNamePattern = regexp.MustCompile(neteye.TenantNamePattern)
@@ -305,7 +312,7 @@ func tenantGatewayManaged(ne *neteye.NetEye, tenant *neteye.NetEyeTenant) bool {
 // Gateway of the tenant and its CA.
 func (r *NetEyeTenantReconciler) reconcileGateway(ctx context.Context, tenant *neteye.NetEyeTenant) (componentResult, error) {
 	if r.GatewayComponent == nil {
-		return readyResult(tenantGatewayComponentID, "NotConfigured", "The operator does not manage the Gateways of the tenants")
+		return readyResult(tenantGatewayComponentID, gatewayNotConfiguredReason, "The operator does not manage the Gateways of the tenants")
 	}
 	owner := resources.OwnerReference(neteye.GroupVersion.String(), "NetEyeTenant", tenant)
 	ne, err := r.netEye(ctx)
@@ -320,9 +327,9 @@ func (r *NetEyeTenantReconciler) reconcileGateway(ctx context.Context, tenant *n
 			return degradedResult(tenantGatewayComponentID, "DeleteFailed", fmt.Sprintf("failed to remove the Gateway of the tenant: %v", err), r.failureRequeue(), err)
 		}
 		if !ne.Spec.Gateway.EffectiveManaged() {
-			return readyResult(tenantGatewayComponentID, "Unmanaged", "The Gateways are managed outside the operator")
+			return readyResult(tenantGatewayComponentID, gatewayUnmanagedReason, "The Gateways are managed outside the operator")
 		}
-		return readyResult(tenantGatewayComponentID, "Unmanaged", "The Gateway of the tenant is managed outside the operator")
+		return readyResult(tenantGatewayComponentID, gatewayUnmanagedReason, "The Gateway of the tenant is managed outside the operator")
 	}
 	// The Gateway of the tenant has the class of the Gateway of the NetEye
 	// resource unless the tenant selects another one. The annotations of the
@@ -601,13 +608,21 @@ func unknownTenantServicesStatus() neteye.NetEyeTenantServicesStatus {
 // setServicesStatus records the observed state of the Gateway and the RDP
 // access of the tenant, as the NetEye resource does for its services. Both
 // follow their component results, so a component that fails to remove itself,
-// or that waits for another one, is not reported as disabled or ready. The
-// RDP access is Disabled only once it is removed. Its workloads are those that
-// reconcileAlyvixRDP recorded in this pass, if it reached them.
+// or that waits for another one, is not reported as disabled or ready. A
+// component that the operator does not run is Disabled, as a disabled service
+// of the NetEye resource is: the Gateway once it is removed because it is
+// managed outside the operator, or when the operator does not manage the
+// Gateways at all, and the RDP access once it is removed. The workloads of the
+// RDP access are those that reconcileAlyvixRDP recorded in this pass, if it
+// reached them.
 func setServicesStatus(tenant *neteye.NetEyeTenant, results map[componentID]componentResult) {
 	services := &tenant.Status.ServicesStatus
 	if result, ok := results[tenantGatewayComponentID]; ok {
-		services.Gateway = &neteye.NetEyeServiceStatus{Status: serviceStateOf(result), Message: result.Message}
+		state := serviceStateOf(result)
+		if result.State == componentStateReady && (result.Reason == gatewayUnmanagedReason || result.Reason == gatewayNotConfiguredReason) {
+			state = neteye.ServiceStateDisabled
+		}
+		services.Gateway = &neteye.NetEyeServiceStatus{Status: state, Message: result.Message}
 	}
 	if result, ok := results[tenantAlyvixRDPComponentID]; ok {
 		state := serviceStateOf(result)

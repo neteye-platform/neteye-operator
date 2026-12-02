@@ -140,7 +140,9 @@ type NetEyeTenantGatewaySpec struct {
 	// Gateway. Use this for implementation-specific settings such as Cilium LB
 	// IPAM. The Gateway of the tenant does not take the annotations of the
 	// Gateway of the NetEye resource, which can ask for the address of that
-	// Gateway.
+	// Gateway. The webhook refuses an address in lbipam.cilium.io/ips that the
+	// annotations of the Gateway of the NetEye resource or of another tenant
+	// already ask for.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:example={"lbipam.cilium.io/ips":"192.0.2.11"}
 	Annotations map[string]string `json:"annotations,omitempty"`
@@ -280,7 +282,11 @@ type NetEyeTenantStatus struct {
 // NetEyeTenantServicesStatus groups the observed state of the Gateway and the
 // RDP access of a tenant.
 type NetEyeTenantServicesStatus struct {
-	// Gateway reports the observed state of the Gateway of the tenant.
+	// Gateway reports the observed state of the Gateway of the tenant. It is
+	// Disabled once the Gateway is managed outside the operator, by
+	// spec.gateway.managed of the tenant or of the NetEye resource, and the
+	// operator has removed the Gateway that it created. While the removal
+	// fails, it is Failed.
 	Gateway *NetEyeServiceStatus `json:"gateway,omitempty"`
 
 	// Alyvix reports the observed state of the RDP access to the Alyvix

@@ -150,7 +150,9 @@ spec:
                       Gateway. Use this for implementation-specific settings such as Cilium LB
                       IPAM. The Gateway of the tenant does not take the annotations of the
                       Gateway of the NetEye resource, which can ask for the address of that
-                      Gateway.
+                      Gateway. The webhook refuses an address in lbipam.cilium.io/ips that the
+                      annotations of the Gateway of the NetEye resource or of another tenant
+                      already ask for.
                     example:
                       lbipam.cilium.io/ips: 192.0.2.11
                     type: object
@@ -297,8 +299,12 @@ spec:
                         type: string
                     type: object
                   gateway:
-                    description: Gateway reports the observed state of the Gateway
-                      of the tenant.
+                    description: |-
+                      Gateway reports the observed state of the Gateway of the tenant. It is
+                      Disabled once the Gateway is managed outside the operator, by
+                      spec.gateway.managed of the tenant or of the NetEye resource, and the
+                      operator has removed the Gateway that it created. While the removal
+                      fails, it is Failed.
                     properties:
                       message:
                         description: Message is a human-readable status message for

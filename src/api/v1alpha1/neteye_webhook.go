@@ -55,6 +55,9 @@ func (v *NetEyeValidator) ValidateCreate(ctx context.Context, obj *NetEye) (admi
 	if err := validateGateway(obj); err != nil {
 		return nil, err
 	}
+	if err := v.validateFreeGatewayAddresses(ctx, obj, addedGatewayAddresses(nil, netEyeGatewayAddresses(obj))); err != nil {
+		return nil, err
+	}
 	if err := validateVersionOnCreate(obj.Spec.Version); err != nil {
 		return nil, invalidVersionError(obj, err)
 	}
@@ -73,6 +76,9 @@ func (v *NetEyeValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *Ne
 		return nil, err
 	}
 	if err := validateGateway(newObj); err != nil {
+		return nil, err
+	}
+	if err := v.validateFreeGatewayAddresses(ctx, newObj, addedGatewayAddresses(netEyeGatewayAddresses(oldObj), netEyeGatewayAddresses(newObj))); err != nil {
 		return nil, err
 	}
 	if err := validateVersionOnUpdate(oldObj.Spec.Version, newObj.Spec.Version); err != nil {
@@ -135,6 +141,29 @@ func (v *NetEyeValidator) validateTenantsCompleted(ctx context.Context, obj *Net
 		obj.Name,
 		field.ErrorList{field.Forbidden(field.NewPath("spec", "version"), fmt.Sprintf("every NetEyeTenant must complete NetEye %s before the upgrade; at another version: %s", fromVersion, strings.Join(behind, ", ")))},
 	)
+}
+
+// validateFreeGatewayAddresses refuses an address in added that the
+// annotations of the Gateway of a tenant already ask for, as the webhook of
+// the tenants refuses the address of the shared Gateway for a tenant. Only
+// the annotations count, and two concurrent writes can both pass the check.
+func (v *NetEyeValidator) validateFreeGatewayAddresses(ctx context.Context, obj *NetEye, added []string) error {
+	if v.reader == nil || len(added) == 0 {
+		return nil
+	}
+	tenants := &NetEyeTenantList{}
+	if err := v.reader.List(ctx, tenants); err != nil {
+		return apierrors.NewInternalError(fmt.Errorf("list NetEyeTenant resources: %w", err))
+	}
+	var errors field.ErrorList
+	for i := range tenants.Items {
+		tenant := &tenants.Items[i]
+		errors = append(errors, gatewayAddressConflicts(added, tenantGatewayAddresses(tenant), fmt.Sprintf("the Gateway of the NetEyeTenant %s", tenant.Name))...)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return apierrors.NewInvalid(GroupVersion.WithKind("NetEye").GroupKind(), obj.Name, errors)
 }
 
 // validateGateway requires the Gateway fields and the Issuer only while the

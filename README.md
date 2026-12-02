@@ -91,9 +91,12 @@ not select the Issuer.
 - Without annotations of its own, the Gateway gets its address from the load
   balancer pool: the annotations of `spec.gateway` of the `NetEye` resource
   are for the shared Gateway only. It is created only after the shared Gateway
-  has its address, so the pool cannot give that address to a tenant. An
-  address that the annotations of the tenant ask for must not be the address
-  of another Gateway.
+  has its address, so the pool cannot give that address to a tenant. The
+  admission webhooks refuse an address that the annotations of a Gateway ask
+  for when the annotations of another Gateway, of the `NetEye` resource or of
+  another tenant, already ask for it. They compare only the annotations: an
+  address that the pool gave to a Gateway without annotations is not checked,
+  so do not ask for it either.
 - The operator publishes no DNS record. The Gateway reports its address in
   `status.addresses`, and each listener names its hostname. Resolve the
   hostnames to that address on the clients of the services, for example in

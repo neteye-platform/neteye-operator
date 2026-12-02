@@ -433,8 +433,8 @@ func TestNetEyeTenantHasNoGatewayWhenTheNetEyeDoesNotManageTheGateways(t *testin
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(route), route); !apierrors.IsNotFound(err) {
 		t.Errorf("route err = %v, want none", err)
 	}
-	if services := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus; services.Gateway == nil || services.Gateway.Status != neteye.ServiceStateReady || services.Gateway.Message != "The Gateways are managed outside the operator" {
-		t.Errorf("gateway status = %#v, want ready and all the Gateways managed outside the operator", services.Gateway)
+	if services := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus; services.Gateway == nil || services.Gateway.Status != neteye.ServiceStateDisabled || services.Gateway.Message != "The Gateways are managed outside the operator" {
+		t.Errorf("gateway status = %#v, want disabled, with all the Gateways managed outside the operator", services.Gateway)
 	}
 }
 
@@ -519,8 +519,8 @@ func TestNetEyeTenantHasNoGatewayWhenTheTenantDoesNotManageIt(t *testing.T) {
 	}
 	// The shared Gateway stays.
 	requireExists(context.Background(), t, c, gatewayGVK, neteye.NetEyeNamespace, "neteye")
-	if services := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus; services.Gateway == nil || services.Gateway.Status != neteye.ServiceStateReady || !strings.Contains(services.Gateway.Message, "tenant is managed outside") {
-		t.Errorf("gateway status = %#v, want ready and managed outside the operator", services.Gateway)
+	if services := getTenant(t, c, testTenant, testTenant).Status.ServicesStatus; services.Gateway == nil || services.Gateway.Status != neteye.ServiceStateDisabled || !strings.Contains(services.Gateway.Message, "tenant is managed outside") {
+		t.Errorf("gateway status = %#v, want disabled, with the Gateway managed outside the operator", services.Gateway)
 	}
 }
 
@@ -715,6 +715,29 @@ func TestNetEyeTenantReportsTheWorkloadsOfAnRDPAccessThatStopsBeforeApplyingThem
 		if workload == nil || workload.Status != neteye.ServiceStateNotReady || workload.ResolvedImage == "" {
 			t.Errorf("%s = %#v, want not ready, with its image, as its Deployment does not exist", name, workload)
 		}
+	}
+}
+
+// The Gateway is Disabled only when the operator does not run it: a Gateway
+// that works, waits or fails keeps the state of its component.
+func TestSetServicesStatusReportsDisabledOnlyForAGatewayThatTheOperatorDoesNotRun(t *testing.T) {
+	for name, test := range map[string]struct {
+		result componentResult
+		want   neteye.ServiceState
+	}{
+		"unmanaged":      {componentResult{State: componentStateReady, Reason: gatewayUnmanagedReason}, neteye.ServiceStateDisabled},
+		"not configured": {componentResult{State: componentStateReady, Reason: gatewayNotConfiguredReason}, neteye.ServiceStateDisabled},
+		"working":        {componentResult{State: componentStateReady, Reason: "Available"}, neteye.ServiceStateReady},
+		"waiting":        {componentResult{State: componentStateProgressing, Reason: "ListenerNotProgrammed"}, neteye.ServiceStateNotReady},
+		"not removed":    {componentResult{State: componentStateDegraded, Reason: "DeleteFailed"}, neteye.ServiceStateFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := alyvixTenant(testTenant, true)
+			setServicesStatus(tenant, map[componentID]componentResult{tenantGatewayComponentID: test.result})
+			if got := tenant.Status.ServicesStatus.Gateway.Status; got != test.want {
+				t.Errorf("gateway status = %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 
