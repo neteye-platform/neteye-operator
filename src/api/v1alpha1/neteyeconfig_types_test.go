@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -461,6 +462,15 @@ func TestSupportedVersions(t *testing.T) {
 		}
 	}
 	t.Errorf("SupportedVersions() = %v, missing %q", versions, CurrentNetEyeVersion)
+}
+
+// The map is keyed by literal lines, so it must move with the constants.
+func TestVersionMapHoldsExactlyThePreviousAndCurrentLines(t *testing.T) {
+	want := []string{PreviousNetEyeVersion, CurrentNetEyeVersion}
+	sort.Strings(want)
+	if got := SupportedVersions(); !slices.Equal(got, want) {
+		t.Errorf("netEyeVersionMap keys = %v, want %v", got, want)
+	}
 }
 
 func TestEffectiveCABundle(t *testing.T) {
