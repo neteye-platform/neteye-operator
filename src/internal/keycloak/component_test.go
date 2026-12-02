@@ -90,6 +90,9 @@ func TestClusterExtensionSpec(t *testing.T) {
 	if catalog["packageName"] != extensionName {
 		t.Errorf("packageName = %v, want %v", catalog["packageName"], extensionName)
 	}
+	if catalog["version"] != operatorVersion || catalog["upgradeConstraintPolicy"] != "CatalogProvided" {
+		t.Errorf("catalog version = %v, upgradeConstraintPolicy = %v", catalog["version"], catalog["upgradeConstraintPolicy"])
+	}
 }
 
 func TestKeycloakInstanceSpec(t *testing.T) {
