@@ -72,7 +72,12 @@ jobs:
           head="$(git rev-parse HEAD)"
           echo "sha=$head" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_EVENT_NAME" == check_run && "$TESTED_SHA" != "$head" ]]; then
-            echo "::warning::E2E passed for $TESTED_SHA but main is at $head; skipping release."
+            # the nightly E2E of a release branch reports on that branch
+            if git merge-base --is-ancestor "$TESTED_SHA" "$head" 2>/dev/null; then
+              echo "::warning::E2E passed for $TESTED_SHA but main is at $head; skipping release."
+            else
+              echo "E2E passed for $TESTED_SHA, which is not on main; nothing to release."
+            fi
             echo "tested=false" >> "$GITHUB_OUTPUT"
           else
             echo "tested=true" >> "$GITHUB_OUTPUT"

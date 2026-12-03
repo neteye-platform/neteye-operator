@@ -461,6 +461,31 @@ class UpdateNightlyChannelTest(CatalogTreeTestCase):
         self.assertFalse(self.channel_exists("4.50-stable"))
         self.assertFalse(self.channel_exists("4.51-stable"))
 
+    def test_refuses_nightly_older_than_head(self) -> None:
+        update_nightly_channel(
+            self.catalog_path, nightly("0.5.0-nightly-abc1234"), "4.52"
+        )
+        before = self.channel("4.52-nightly")
+
+        with self.assertRaisesRegex(ValueError, "older than the 4.52-nightly"):
+            update_nightly_channel(
+                self.catalog_path, nightly("0.4.1-nightly-def5678"), "4.52"
+            )
+
+        self.assertEqual(self.channel("4.52-nightly"), before)
+        self.assertFalse(self.nightly_bundle_exists("0.4.1-nightly-def5678"))
+
+    def test_accepts_nightly_of_a_newer_version(self) -> None:
+        update_nightly_channel(
+            self.catalog_path, nightly("0.4.0-nightly-abc1234"), "4.52"
+        )
+
+        changed = update_nightly_channel(
+            self.catalog_path, nightly("0.5.0-nightly-def5678"), "4.52"
+        )
+
+        self.assertTrue(changed)
+
     def test_is_idempotent_for_same_tag(self) -> None:
         update_nightly_channel(self.catalog_path, nightly(self.first), "4.50")
 

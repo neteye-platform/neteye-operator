@@ -1,8 +1,12 @@
 ---
-# Manually chained from nightly-build.yaml (last step of update-nightly-catalog
-# fires this via the PAC incoming webhook). Requires, in the target
-# cluster/namespace (not managed here):
-#   - Repository CR with an `incoming` entry targeting branch "main"
+# Manually chained from nightly-build-branch.yaml (last step of
+# update-nightly-catalog fires this via the PAC incoming webhook), for main and
+# for the release branch of the previous NetEye line. PAC runs the copy of this
+# file on the built branch. Requires, in the target cluster/namespace (not
+# managed here):
+#   - Repository CR with an `incoming` entry targeting main and release/*,
+#     allowing the operator-nightly-version, operator-nightly-channel and
+#     neteye-version params
 #   - Secret referenced by that entry (the shared incoming-webhook secret)
 #   - A ServiceAccount for this PipelineRun with RBAC to create/get
 #     PipelineRuns in its own namespace (rd-neteye-pipeline on OpenShift,
@@ -24,27 +28,28 @@
 # Release itself stays a GitHub Actions workflow (.github/workflows/release.yaml),
 # triggered directly by its `check_run: completed` handler reacting to the
 # GitHub Check Run PAC reports for this PipelineRun (named "e2e") - no
-# dispatch call needed from here.
+# dispatch call needed from here. Only a check on the head of main releases.
 apiVersion: tekton.dev/v1
 kind: PipelineRun
 metadata:
   name: neteye-operator-e2e
   annotations:
     pipelinesascode.tekton.dev/on-event: "[incoming]"
-    pipelinesascode.tekton.dev/on-target-branch: "[main]"
+    pipelinesascode.tekton.dev/on-target-branch: "[main, release/*]"
     pipelinesascode.tekton.dev/max-keep-runs: "5"
 spec:
   # Must cover max_attempts (3) sequential child PipelineRuns of up to 5h each.
   timeouts:
     pipeline: "8h0m0s"
   params:
-    # Filled by PAC from the incoming webhook params (see nightly-build.yaml).
+    # Filled by PAC from the incoming webhook params (see nightly-build-branch.yaml).
     - name: operator-nightly-version
       value: "{{ operator-nightly-version }}"
     - name: operator-nightly-channel
       value: "{{ operator-nightly-channel }}"
+    # "latest" for main, the release line (e.g. 4.51) for a release branch
     - name: neteye-version
-      value: latest
+      value: "{{ neteye-version }}"
     - name: revision
       value: "{{ revision }}"
   pipelineSpec:
@@ -59,20 +64,24 @@ spec:
       - name: revision
         type: string
     tasks:
-      # PAC resolves "main" when the webhook arrives, which can be newer than
-      # the commit the nightly images were built from. The release tags the
-      # commit this check reports on, so they must match.
+      # PAC resolves the branch when the webhook arrives, which can be newer
+      # than the commit the nightly images were built from. The release tags
+      # the commit this check reports on, so they must match.
       - name: verify-revision
         params:
           - name: operator-nightly-version
             value: $(params.operator-nightly-version)
           - name: revision
             value: $(params.revision)
+          - name: neteye-version
+            value: $(params.neteye-version)
         taskSpec:
           params:
             - name: operator-nightly-version
               type: string
             - name: revision
+              type: string
+            - name: neteye-version
               type: string
           steps:
             - name: verify
@@ -82,6 +91,8 @@ spec:
                   value: $(params.operator-nightly-version)
                 - name: REVISION
                   value: $(params.revision)
+                - name: NETEYE_VERSION
+                  value: $(params.neteye-version)
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
@@ -89,8 +100,13 @@ spec:
                   echo "Invalid revision: '$REVISION'" >&2
                   exit 1
                 fi
+                # An incoming param the Repository CR does not allow is left as its placeholder.
+                if [[ ! "$NETEYE_VERSION" =~ ^(latest|[0-9]+\.[0-9]+)$ ]]; then
+                  echo "Invalid neteye-version (expected latest or <major>.<minor>): '$NETEYE_VERSION'" >&2
+                  exit 1
+                fi
                 if [[ "$OPERATOR_NIGHTLY_VERSION" != *"-nightly-${REVISION:0:12}" ]]; then
-                  echo "Nightly '$OPERATOR_NIGHTLY_VERSION' was not built from $REVISION (main moved during the nightly build)" >&2
+                  echo "Nightly '$OPERATOR_NIGHTLY_VERSION' was not built from $REVISION (the branch moved during the nightly build)" >&2
                   exit 1
                 fi
                 echo "Nightly '$OPERATOR_NIGHTLY_VERSION' matches $REVISION"
