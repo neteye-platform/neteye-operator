@@ -103,6 +103,124 @@ type NetEyeTenantSpec struct {
 	// the records to another PostgreSQL is a migration, not an edit.
 	// +kubebuilder:validation:Optional
 	Database *TenantDatabaseSpec `json:"database,omitempty"`
+
+	// VulnerabilityManagement enables the vulnerability management feature
+	// module for the tenant. The service stores the current findings of the
+	// vulnerability scanners, separated by space, and serves them to GLPI and
+	// other consumers. It is disabled unless enabled is true. The image comes
+	// from the release data of the NetEye resource.
+	// +kubebuilder:validation:Optional
+	VulnerabilityManagement *NetEyeVulnerabilityManagementSpec `json:"vulnerabilityManagement,omitempty"`
+}
+
+const (
+	DefaultVulnerabilityManagementReplicas              int32 = 1
+	DefaultVulnerabilityManagementDBName                      = "vulnerability_management"
+	DefaultVulnerabilityManagementDeletionRetentionDays int32 = 30
+)
+
+// NetEyeVulnerabilityManagementSpec configures the vulnerability management
+// feature module of a tenant. While it is enabled, the tenant runs the service
+// in its namespace, exposed by the Gateway of the tenant on the hostname
+// vulnerability-management.tenant-<tenant>.neteyelocal, and the Keycloak
+// clients that may call it.
+type NetEyeVulnerabilityManagementSpec struct {
+	// Enabled enables the module for the tenant. Disabling it removes what the
+	// operator created for it and leaves the Secrets that people provided.
+	// +kubebuilder:default=false
+	Enabled bool `json:"enabled"`
+
+	// Replicas is the number of service replicas to deploy.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default=1
+	Replicas int32 `json:"replicas,omitempty"`
+
+	// DBConnection is how the service connects to the PostgreSQL of the tenant:
+	// the host, the port and the CA come from spec.database, which the module
+	// needs. The database and its role must exist: the operator creates nothing
+	// on the PostgreSQL. The role must not be a superuser, because row-level
+	// security does not apply to superusers, and it must be able to create
+	// tables in the database, because the service migrates its schema.
+	// +kubebuilder:validation:Optional
+	DBConnection *VulnerabilityManagementDBConnectionSpec `json:"dbConnection,omitempty"`
+
+	// DeletionRetentionDays is how long the markers of resolved findings are
+	// kept, so that readers that import incrementally can remove them.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=3650
+	// +kubebuilder:default=30
+	DeletionRetentionDays int32 `json:"deletionRetentionDays,omitempty"`
+}
+
+// VulnerabilityManagementEnabled reports whether the vulnerability management
+// feature module is enabled for the tenant.
+func (s *NetEyeTenantSpec) VulnerabilityManagementEnabled() bool {
+	return s != nil && s.VulnerabilityManagement != nil && s.VulnerabilityManagement.Enabled
+}
+
+// EffectiveReplicas returns the replica count, applying the default for
+// objects that bypassed admission defaulting.
+func (s *NetEyeVulnerabilityManagementSpec) EffectiveReplicas() int32 {
+	if s == nil || s.Replicas == 0 {
+		return DefaultVulnerabilityManagementReplicas
+	}
+	return s.Replicas
+}
+
+// VulnerabilityManagementDBConnectionSpec is how the vulnerability management
+// service connects to the PostgreSQL of the tenant. The credentials are in
+// Secrets of the tenant namespace, so no password is ever in the resource.
+type VulnerabilityManagementDBConnectionSpec struct {
+	// DBName is the database of the service.
+	// +kubebuilder:default=vulnerability_management
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z_][a-z0-9_]*$`
+	DBName string `json:"dbName,omitempty"`
+
+	// UsernameSecret references the Secret key that holds the user name.
+	// +kubebuilder:validation:Optional
+	UsernameSecret *NetEyeSecretKeySelector `json:"usernameSecret,omitempty"`
+
+	// PasswordSecret references the Secret key that holds the password.
+	// +kubebuilder:validation:Optional
+	PasswordSecret *NetEyeSecretKeySelector `json:"passwordSecret,omitempty"`
+}
+
+// EffectiveDBName returns the database of the service, applying the default
+// for objects that bypassed admission defaulting.
+func (s *NetEyeVulnerabilityManagementSpec) EffectiveDBName() string {
+	if s == nil || s.DBConnection == nil || s.DBConnection.DBName == "" {
+		return DefaultVulnerabilityManagementDBName
+	}
+	return s.DBConnection.DBName
+}
+
+// DBCredentials returns the Secret keys of the user name and the password. A
+// key that is not set is empty: the webhook refuses an enabled module without
+// them.
+func (s *NetEyeVulnerabilityManagementSpec) DBCredentials() (username, password NetEyeSecretKeySelector) {
+	if s == nil || s.DBConnection == nil {
+		return NetEyeSecretKeySelector{}, NetEyeSecretKeySelector{}
+	}
+	if s.DBConnection.UsernameSecret != nil {
+		username = *s.DBConnection.UsernameSecret
+	}
+	if s.DBConnection.PasswordSecret != nil {
+		password = *s.DBConnection.PasswordSecret
+	}
+	return username, password
+}
+
+// EffectiveDeletionRetentionDays returns how long deletion markers are kept,
+// applying the default for objects that bypassed admission defaulting.
+func (s *NetEyeVulnerabilityManagementSpec) EffectiveDeletionRetentionDays() int32 {
+	if s == nil || s.DeletionRetentionDays == 0 {
+		return DefaultVulnerabilityManagementDeletionRetentionDays
+	}
+	return s.DeletionRetentionDays
 }
 
 // DefaultTenantGatewayName is the name of the Gateway of a tenant when
@@ -279,8 +397,8 @@ type NetEyeTenantStatus struct {
 	// every tenant has completed its version.
 	CurrentVersion string `json:"currentVersion,omitempty"`
 
-	// ServicesStatus reports observed state for the Gateway and the RDP access
-	// of the tenant, in the same form as the services of the NetEye resource.
+	// ServicesStatus reports observed state for the Gateway, the RDP access and
+	// the vulnerability management of the tenant, in the same form as the services of the NetEye resource.
 	// A reconciliation that stops before it reaches them reports them as
 	// Unknown.
 	ServicesStatus NetEyeTenantServicesStatus `json:"servicesStatus,omitempty"`
@@ -301,6 +419,14 @@ type NetEyeTenantServicesStatus struct {
 	// feature module and the operator has removed the RDP access. While the
 	// removal fails, it is Failed.
 	Alyvix *NetEyeAlyvixStatus `json:"alyvix,omitempty"`
+
+	// VulnerabilityManagement reports the observed state of the vulnerability
+	// management service: its Deployment, and its route on the Gateway of the
+	// tenant. It is Disabled while the tenant does not enable the module and
+	// the operator has removed the service, and Failed while the removal fails
+	// or a Secret that the module needs is missing. resolvedImage is the image
+	// of the service while the module is enabled.
+	VulnerabilityManagement *NetEyeServiceStatus `json:"vulnerabilityManagement,omitempty"`
 }
 
 // NetEyeAlyvixStatus reports observed state for the RDP access to the Alyvix

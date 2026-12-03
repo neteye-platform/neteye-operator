@@ -31,6 +31,7 @@ import (
 	"github.com/neteye-platform/neteye-operator/internal/alyvix"
 	"github.com/neteye-platform/neteye-operator/internal/resources"
 	"github.com/neteye-platform/neteye-operator/internal/tenantgateway"
+	"github.com/neteye-platform/neteye-operator/internal/vulnerabilitymanagement"
 )
 
 const (
@@ -47,6 +48,14 @@ const (
 	// the tenant: Apache Guacamole and guacd. It runs while the tenant enables
 	// the Alyvix feature module.
 	tenantAlyvixRDPComponentID componentID = "alyvix-rdp"
+	// tenantVulnerabilityManagementComponentID is the vulnerability management
+	// service of the tenant, with its route. It runs
+	// while the tenant enables the vulnerability management feature module.
+	tenantVulnerabilityManagementComponentID componentID = "vulnerability-management"
+
+	// vulnerabilityManagementDisabledReason is the reason of the service once it is removed because the tenant does
+	// not enable the module.
+	vulnerabilityManagementDisabledReason = "Disabled"
 	// tenantGatewayComponentID is the Gateway of the tenant, in its namespace,
 	// with the CA of the tenant that signs the certificates of its listeners.
 	// The services of the tenant expose themselves through it.
@@ -79,6 +88,9 @@ type NetEyeTenantReconciler struct {
 	// RDPComponent reconciles the RDP access to the Alyvix sessions of a
 	// tenant. When nil, the component is reported as disabled.
 	RDPComponent *alyvix.RDPComponent
+	// VulnerabilityManagementComponent reconciles the vulnerability management
+	// service of a tenant. When nil, the component is reported as disabled.
+	VulnerabilityManagementComponent *vulnerabilitymanagement.Component
 	// GatewayComponent reconciles the Gateway of a tenant. When nil, the
 	// tenant has no Gateway.
 	GatewayComponent *tenantgateway.Component
@@ -111,6 +123,7 @@ type NetEyeTenantReconciler struct {
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates;issuers,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups=neteye.cloud,resources=keycloakclients,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=get;list;watch;create;update
 
@@ -210,6 +223,9 @@ func (r *NetEyeTenantReconciler) reconcileTenant(ctx context.Context, tenant *ne
 		tenantNamespaceComponentID: func() (componentResult, error) { return r.reconcileNamespace(ctx, tenant) },
 		tenantGatewayComponentID:   func() (componentResult, error) { return r.reconcileGateway(ctx, tenant) },
 		tenantAlyvixRDPComponentID: func() (componentResult, error) { return r.reconcileAlyvixRDP(ctx, tenant) },
+		tenantVulnerabilityManagementComponentID: func() (componentResult, error) {
+			return r.reconcileVulnerabilityManagement(ctx, tenant)
+		},
 	}
 	if procedure != lifecycleSteady && tenant.Spec.EffectiveUseProcedureGates() {
 		present, err := listProcedureGates(ctx, r.Client, tenant.Namespace, version)
@@ -285,17 +301,27 @@ func tenantLifecycleNodes(tenant *neteye.NetEyeTenant) []lifecycleNode {
 	if tenant.Spec.AlyvixEnabled() {
 		rdp.Dependencies = []componentID{tenantNamespaceComponentID}
 	}
+	// Like the RDP access, the vulnerability management service waits for the
+	// namespace only while it is enabled, so that its removal never waits.
+	vulnerabilityManagement := lifecycleNode{ID: tenantVulnerabilityManagementComponentID}
+	if tenant.Spec.VulnerabilityManagementEnabled() {
+		vulnerabilityManagement.Dependencies = []componentID{tenantNamespaceComponentID}
+	}
 	return []lifecycleNode{
 		{ID: tenantNamespaceComponentID},
 		{ID: tenantGatewayComponentID, Dependencies: []componentID{tenantNamespaceComponentID}},
 		rdp,
+		vulnerabilityManagement,
 	}
 }
 
 // tenantServices tells, for each service that can have a listener on the
 // Gateway of the tenant, whether the tenant enables it.
 func tenantServices(tenant *neteye.NetEyeTenant) map[string]bool {
-	return map[string]bool{alyvix.ServiceName: tenant.Spec.AlyvixEnabled()}
+	return map[string]bool{
+		alyvix.ServiceName:                  tenant.Spec.AlyvixEnabled(),
+		vulnerabilitymanagement.ServiceName: tenant.Spec.VulnerabilityManagementEnabled(),
+	}
 }
 
 // tenantGatewayManaged reports whether the operator manages the Gateway of the
@@ -450,6 +476,67 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 	}
 }
 
+// reconcileVulnerabilityManagement deploys the vulnerability management service
+// in the tenant namespace while the tenant enables the module, and removes it
+// otherwise. The image comes from the NetEye version of the NetEye resource, and
+// the identity hostname and the namespace of Keycloak from the resource too.
+// The route attaches to the listener of the service on the Gateway of the
+// tenant.
+func (r *NetEyeTenantReconciler) reconcileVulnerabilityManagement(ctx context.Context, tenant *neteye.NetEyeTenant) (componentResult, error) {
+	id := tenantVulnerabilityManagementComponentID
+	owner := resources.OwnerReference(neteye.GroupVersion.String(), "NetEyeTenant", tenant)
+	if !tenant.Spec.VulnerabilityManagementEnabled() || r.VulnerabilityManagementComponent == nil {
+		if r.VulnerabilityManagementComponent != nil {
+			if err := r.VulnerabilityManagementComponent.Delete(ctx, tenant.Namespace, owner); err != nil {
+				return degradedResult(id, "DeleteFailed", fmt.Sprintf("failed to remove the vulnerability management service: %v", err), r.failureRequeue(), err)
+			}
+		}
+		return readyResult(id, vulnerabilityManagementDisabledReason, "The vulnerability management feature module is not enabled for the tenant")
+	}
+	ne, err := r.netEye(ctx)
+	if err != nil {
+		return degradedResult(id, "NetEyeUnavailable", fmt.Sprintf("failed to read the NetEye resource: %v", err), r.failureRequeue(), err)
+	}
+	if ne == nil {
+		return progressingResult(id, "WaitingForNetEye", fmt.Sprintf("waiting for the NetEye resource in namespace %q, which selects the image, the identity service and the Gateway", neteye.NetEyeNamespace), r.progressingRequeue())
+	}
+	components, ok := neteye.ComponentsForVersion(ne.Spec.Version)
+	if !ok {
+		message := fmt.Sprintf("unsupported NetEye version '%s'; supported versions are: %v", ne.Spec.Version, neteye.SupportedVersions())
+		return degradedResult(id, "UnsupportedVersion", message, r.failureRequeue(), fmt.Errorf("%s", message))
+	}
+	tenant.Status.ServicesStatus.VulnerabilityManagement = &neteye.NetEyeServiceStatus{ResolvedImage: components.VulnerabilityManagementImage}
+	outcome := r.VulnerabilityManagementComponent.Ensure(ctx, vulnerabilitymanagement.Inputs{
+		Namespace:         tenant.Namespace,
+		Spec:              tenant.Spec.VulnerabilityManagement,
+		Database:          vulnerabilityManagementDatabase(tenant),
+		Image:             components.VulnerabilityManagementImage,
+		IdentityHostname:  ne.Spec.Identity.Hostname,
+		KeycloakNamespace: ne.Namespace,
+		// The Gateway of the tenant has the listener of the service.
+		ManagedGateway: ne.Spec.Gateway.EffectiveManaged() && r.GatewayComponent != nil,
+	}, owner)
+	switch outcome.Phase {
+	case vulnerabilitymanagement.PhaseReady:
+		return readyResult(id, outcome.Reason, outcome.Message)
+	case vulnerabilitymanagement.PhaseProgressing:
+		return progressingResult(id, outcome.Reason, outcome.Message, r.progressingRequeue())
+	default:
+		return degradedResult(id, outcome.Reason, outcome.Message, r.failureRequeue(), outcome.Err)
+	}
+}
+
+// vulnerabilityManagementDatabase is the PostgreSQL of the tenant as the module
+// needs it; it is empty while the tenant has none.
+func vulnerabilityManagementDatabase(tenant *neteye.NetEyeTenant) vulnerabilitymanagement.Database {
+	database := tenant.Spec.Database
+	if database == nil || database.External == nil {
+		return vulnerabilitymanagement.Database{}
+	}
+	external := database.External
+	return vulnerabilitymanagement.Database{Host: external.Host, Port: external.EffectivePort(), CASecret: external.CASecret}
+}
+
 func caBundleRefForTenant(tenant *neteye.NetEyeTenant) resources.CABundleRef {
 	selector := tenant.Spec.EffectiveCABundle()
 	return resources.CABundleRef{Name: selector.Name, Key: selector.Key}
@@ -521,6 +608,12 @@ func (r *NetEyeTenantReconciler) reconcileDelete(ctx context.Context, tenant *ne
 	if r.RDPComponent != nil {
 		if err := r.RDPComponent.Delete(ctx, tenant.Namespace, owner); err != nil {
 			ctrl.LoggerFrom(ctx).Error(err, "unable to remove the RDP access of the tenant", "requeueAfter", r.failureRequeue())
+			return ctrl.Result{RequeueAfter: r.failureRequeue()}, nil
+		}
+	}
+	if r.VulnerabilityManagementComponent != nil {
+		if err := r.VulnerabilityManagementComponent.Delete(ctx, tenant.Namespace, owner); err != nil {
+			ctrl.LoggerFrom(ctx).Error(err, "unable to remove the vulnerability management service of the tenant", "requeueAfter", r.failureRequeue())
 			return ctrl.Result{RequeueAfter: r.failureRequeue()}, nil
 		}
 	}
@@ -602,6 +695,8 @@ func unknownTenantServicesStatus() neteye.NetEyeTenantServicesStatus {
 	return neteye.NetEyeTenantServicesStatus{
 		Gateway: &neteye.NetEyeServiceStatus{Status: neteye.ServiceStateUnknown},
 		Alyvix:  &neteye.NetEyeAlyvixStatus{Status: neteye.ServiceStateUnknown},
+
+		VulnerabilityManagement: &neteye.NetEyeServiceStatus{Status: neteye.ServiceStateUnknown},
 	}
 }
 
@@ -633,6 +728,17 @@ func setServicesStatus(tenant *neteye.NetEyeTenant, results map[componentID]comp
 			services.Alyvix = &neteye.NetEyeAlyvixStatus{}
 		}
 		services.Alyvix.Status = state
+	}
+	if result, ok := results[tenantVulnerabilityManagementComponentID]; ok {
+		state := serviceStateOf(result)
+		status := &neteye.NetEyeServiceStatus{Status: state, Message: result.Message}
+		if result.State == componentStateReady && result.Reason == vulnerabilityManagementDisabledReason {
+			status.Status = neteye.ServiceStateDisabled
+		} else if services.VulnerabilityManagement != nil {
+			// The image that reconcileVulnerabilityManagement resolved in this pass.
+			status.ResolvedImage = services.VulnerabilityManagement.ResolvedImage
+		}
+		services.VulnerabilityManagement = status
 	}
 }
 

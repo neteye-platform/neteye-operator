@@ -262,6 +262,91 @@ spec:
                 minLength: 1
                 pattern: ^[0-9]+\.[0-9]+$
                 type: string
+              vulnerabilityManagement:
+                description: |-
+                  VulnerabilityManagement enables the vulnerability management feature
+                  module for the tenant. The service stores the current findings of the
+                  vulnerability scanners, separated by space, and serves them to GLPI and
+                  other consumers. It is disabled unless enabled is true. The image comes
+                  from the release data of the NetEye resource.
+                properties:
+                  dbConnection:
+                    description: |-
+                      DBConnection is how the service connects to the PostgreSQL of the tenant:
+                      the host, the port and the CA come from spec.database, which the module
+                      needs. The database and its role must exist: the operator creates nothing
+                      on the PostgreSQL. The role must not be a superuser, because row-level
+                      security does not apply to superusers, and it must be able to create
+                      tables in the database, because the service migrates its schema.
+                    properties:
+                      dbName:
+                        default: vulnerability_management
+                        description: DBName is the database of the service.
+                        maxLength: 63
+                        minLength: 1
+                        pattern: ^[a-z_][a-z0-9_]*$
+                        type: string
+                      passwordSecret:
+                        description: PasswordSecret references the Secret key that
+                          holds the password.
+                        properties:
+                          key:
+                            description: Key is the key inside the Secret containing
+                              the referenced value.
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the name of the Secret containing
+                              the referenced value.
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      usernameSecret:
+                        description: UsernameSecret references the Secret key that
+                          holds the user name.
+                        properties:
+                          key:
+                            description: Key is the key inside the Secret containing
+                              the referenced value.
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the name of the Secret containing
+                              the referenced value.
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                    type: object
+                  deletionRetentionDays:
+                    default: 30
+                    description: |-
+                      DeletionRetentionDays is how long the markers of resolved findings are
+                      kept, so that readers that import incrementally can remove them.
+                    format: int32
+                    maximum: 3650
+                    minimum: 1
+                    type: integer
+                  enabled:
+                    default: false
+                    description: |-
+                      Enabled enables the module for the tenant. Disabling it removes what the
+                      operator created for it and leaves the Secrets that people provided.
+                    type: boolean
+                  replicas:
+                    default: 1
+                    description: Replicas is the number of service replicas to deploy.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                required:
+                - enabled
+                type: object
             required:
             - displayName
             - version
@@ -296,8 +381,8 @@ spec:
                 type: string
               servicesStatus:
                 description: |-
-                  ServicesStatus reports observed state for the Gateway and the RDP access
-                  of the tenant, in the same form as the services of the NetEye resource.
+                  ServicesStatus reports observed state for the Gateway, the RDP access and
+                  the vulnerability management of the tenant, in the same form as the services of the NetEye resource.
                   A reconciliation that stops before it reaches them reports them as
                   Unknown.
                 properties:
@@ -362,6 +447,28 @@ spec:
                       spec.gateway.managed of the tenant or of the NetEye resource, and the
                       operator has removed the Gateway that it created. While the removal
                       fails, it is Failed.
+                    properties:
+                      message:
+                        description: Message is a human-readable status message for
+                          this service.
+                        type: string
+                      resolvedImage:
+                        description: ResolvedImage is the container image resolved
+                          for this service.
+                        type: string
+                      status:
+                        description: ServiceState is the per-service state reported
+                          in NetEyeServiceStatus.Status.
+                        type: string
+                    type: object
+                  vulnerabilityManagement:
+                    description: |-
+                      VulnerabilityManagement reports the observed state of the vulnerability
+                      management service: its Deployment, and its route on the Gateway of the
+                      tenant. It is Disabled while the tenant does not enable the module and
+                      the operator has removed the service, and Failed while the removal fails
+                      or a Secret that the module needs is missing. resolvedImage is the image
+                      of the service while the module is enabled.
                     properties:
                       message:
                         description: Message is a human-readable status message for

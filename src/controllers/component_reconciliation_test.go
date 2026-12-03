@@ -178,7 +178,7 @@ func TestTenantRDPAccessRunsAfterTheGatewayWithoutWaitingForIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new graph: %v", err)
 	}
-	if got := ids(g.orderedNodes()); !reflect.DeepEqual(got, []componentID{tenantNamespaceComponentID, tenantGatewayComponentID, tenantAlyvixRDPComponentID}) {
+	if got := ids(g.orderedNodes()); !reflect.DeepEqual(got, []componentID{tenantNamespaceComponentID, tenantGatewayComponentID, tenantAlyvixRDPComponentID, tenantVulnerabilityManagementComponentID}) {
 		t.Errorf("order = %v, want the RDP access after the Gateway", got)
 	}
 	blocking, err := g.blockingDependencies(tenantAlyvixRDPComponentID, map[componentID]componentResult{tenantNamespaceComponentID: {ID: tenantNamespaceComponentID, State: componentStateReady}})

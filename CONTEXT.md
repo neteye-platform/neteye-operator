@@ -36,6 +36,28 @@ tenant that need one: each has a database and a role of its own on it. Its
 type says who runs it; today it is always `External`, run by someone else.
 _Avoid_: Database cluster (the tenant may not run it)
 
+### Vulnerability management
+
+**Space**:
+A customer area whose vulnerability findings are kept apart from every other
+space's. Today a space is a NetEye tenant of the old model, and its id is that
+tenant id as it is, with its case.
+_Avoid_: Tenant (a `NetEyeTenant` holds spaces; a space is where the data is
+separated)
+
+**Collector client**:
+The Keycloak client of one space, `vulnerability-management-collector-<space>`,
+applied by `neteye satellite config create` in `neteye-tenant-shared`.
+Its tokens carry the ingest role and that one space, fixed by mappers on the
+client, so a collector cannot send reports for another space.
+_Avoid_: Scanner account (that is the account in the scanner itself)
+
+**GLPI client**:
+The Keycloak client of the GLPI plugin, `vulnerability-management-glpi`. Its
+tokens carry the read role and the spaces that GLPI maps. The operator does not
+create it: GLPI runs outside Kubernetes, so the tenant setup of the asset module
+does, where GLPI is present.
+
 ### Keycloak identity
 
 **Realm**:
