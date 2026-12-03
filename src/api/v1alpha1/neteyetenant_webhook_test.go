@@ -258,8 +258,7 @@ func TestNetEyeTenantSpecDefaults(t *testing.T) {
 // spec as CEL.
 func TestNetEyeTenantValidatorChecksTheStoresOfTheClassisServer(t *testing.T) {
 	secret := &NetEyeSecretKeySelector{Name: "classis-db", Key: "password"}
-	local := &TenantDatabaseSpec{Provider: TenantStorageLocal}
-	external := &TenantDatabaseSpec{Provider: TenantStorageExternal, External: &TenantExternalDatabaseSpec{Host: "db.example.com"}}
+	external := externalTestDatabase()
 	storage := &TenantObjectStorageSpec{Provider: TenantStorageLocal}
 	cases := []struct {
 		name       string
@@ -269,12 +268,11 @@ func TestNetEyeTenantValidatorChecksTheStoresOfTheClassisServer(t *testing.T) {
 		want       []string
 	}{
 		{name: "nothing", want: []string{"classisServer needs database", "classisServer needs objectStorage"}},
-		{name: "no object storage", database: local, want: []string{"classisServer needs objectStorage"}},
+		{name: "no object storage", database: external, connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}, want: []string{"classisServer needs objectStorage"}},
 		{name: "external without credentials", database: external, storage: storage, want: []string{"usernameSecret", "passwordSecret"}},
-		{name: "local with credentials", database: local, storage: storage, connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}, want: []string{"the operator generates the credentials"}},
+		{name: "external without a password", database: external, storage: storage, connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret}, want: []string{"passwordSecret"}},
 		{name: "external with credentials", database: external, storage: storage, connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}},
-		{name: "local with its database name", database: local, storage: storage, connection: &ClassisServerDBConnectionSpec{DBName: "classis_lab"}},
-		{name: "local", database: local, storage: storage},
+		{name: "external with its database name", database: external, storage: storage, connection: &ClassisServerDBConnectionSpec{DBName: "classis_lab", UsernameSecret: secret, PasswordSecret: secret}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -298,15 +296,15 @@ func TestNetEyeTenantValidatorChecksTheStoresOfTheClassisServer(t *testing.T) {
 	}
 }
 
-// A store of the tenant can be added and changed, but not removed: removing it
-// and adding it again would change its provider without a migration.
+// The object store of the tenant can be added and changed, but not removed:
+// removing it and adding it again would change its provider without a
+// migration.
 func TestNetEyeTenantValidatorKeepsTheStoresOfTheTenant(t *testing.T) {
 	bare := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
 	withStores := bare.DeepCopy()
-	withStores.Spec.Database = &TenantDatabaseSpec{Provider: TenantStorageLocal}
 	withStores.Spec.ObjectStorage = &TenantObjectStorageSpec{Provider: TenantStorageLocal}
 	resized := withStores.DeepCopy()
-	resized.Spec.Database.Local = &TenantLocalDatabaseSpec{Replicas: 1}
+	resized.Spec.ObjectStorage.Local = &TenantLocalObjectStorageSpec{StorageSize: "20Gi"}
 
 	v := tenantValidator(t)
 	if _, err := v.ValidateUpdate(context.Background(), bare, withStores); err != nil {
@@ -315,11 +313,8 @@ func TestNetEyeTenantValidatorKeepsTheStoresOfTheTenant(t *testing.T) {
 	if _, err := v.ValidateUpdate(context.Background(), withStores, resized); err != nil {
 		t.Errorf("changing a store rejected: %v", err)
 	}
-	_, err := v.ValidateUpdate(context.Background(), withStores, bare)
-	for _, want := range []string{"spec.database", "spec.objectStorage"} {
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("removing the stores: error = %v, want %q", err, want)
-		}
+	if _, err := v.ValidateUpdate(context.Background(), withStores, bare); err == nil || !strings.Contains(err.Error(), "spec.objectStorage") {
+		t.Errorf("removing the object store: error = %v, want %q", err, "spec.objectStorage")
 	}
 	deleting := bare.DeepCopy()
 	now := metav1.Now()
@@ -338,5 +333,79 @@ func TestNetEyeTenantValidatorAcceptsAnInvalidTenantBeingDeleted(t *testing.T) {
 	tenant.DeletionTimestamp = &now
 	if _, err := tenantValidator(t).ValidateUpdate(context.Background(), tenant.DeepCopy(), tenant); err != nil {
 		t.Fatalf("tenant being deleted rejected: %v", err)
+	}
+}
+
+func externalTestDatabase() *TenantDatabaseSpec {
+	return &TenantDatabaseSpec{Type: TenantDatabaseExternal, External: &TenantExternalDatabaseSpec{Host: "pg.example.com", CASecret: NetEyeSecretKeySelector{Name: "pg-ca", Key: "ca.crt"}}}
+}
+
+// An External database needs its member, on create and on update.
+func TestNetEyeTenantValidatorChecksTheMemberOfTheDatabase(t *testing.T) {
+	cases := []struct {
+		name     string
+		database *TenantDatabaseSpec
+		want     string
+	}{
+		{name: "no database"},
+		{name: "external", database: externalTestDatabase()},
+		{name: "external without its member", database: &TenantDatabaseSpec{Type: TenantDatabaseExternal}, want: "spec.database.external: Required value"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+			tenant.Spec.Database = tc.database
+			_, created := tenantValidator(t).ValidateCreate(context.Background(), tenant)
+			_, updated := tenantValidator(t).ValidateUpdate(context.Background(), tenant.DeepCopy(), tenant)
+			for verb, err := range map[string]error{"create": created, "update": updated} {
+				if tc.want == "" && err != nil {
+					t.Errorf("%s: valid tenant rejected: %v", verb, err)
+				}
+				if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+					t.Errorf("%s: error = %v, want %q", verb, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// The database of a tenant can be added and edited, but its type never
+// changes and it is never removed, except while the tenant is being deleted.
+func TestNetEyeTenantValidatorKeepsTheDatabaseOfTheTenant(t *testing.T) {
+	bare := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+	withDatabase := bare.DeepCopy()
+	withDatabase.Spec.Database = externalTestDatabase()
+	moved := withDatabase.DeepCopy()
+	moved.Spec.Database.External.Host = "pg2.example.com"
+	moved.Spec.Database.External.Port = 6432
+	// No other type exists yet: the rule must hold for the next one.
+	retyped := withDatabase.DeepCopy()
+	retyped.Spec.Database.Type = "Local"
+	deleting := bare.DeepCopy()
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+
+	v := tenantValidator(t)
+	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
+		"adding the database":           {bare, withDatabase},
+		"editing the database":          {withDatabase, moved},
+		"removing it while deleting":    {withDatabase, deleting},
+		"keeping a tenant without one":  {bare, bare.DeepCopy()},
+		"keeping a tenant with the one": {withDatabase, withDatabase.DeepCopy()},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	for name, update := range map[string]struct {
+		old, new *NetEyeTenant
+		want     string
+	}{
+		"removing the database": {withDatabase, bare, "spec.database: Forbidden"},
+		"changing the type":     {withDatabase, retyped, "spec.database.type: Invalid value"},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err == nil || !strings.Contains(err.Error(), update.want) {
+			t.Errorf("%s: error = %v, want %q", name, err, update.want)
+		}
 	}
 }

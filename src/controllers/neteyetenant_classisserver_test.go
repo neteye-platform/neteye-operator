@@ -37,25 +37,21 @@ func currentImages(t *testing.T) neteye.NetEyeComponents {
 	return images
 }
 
-// classisServerTenant is a tenant with a Classis Server on a database of the
-// provider, and on an external object store, which needs nothing in the
-// cluster.
-func classisServerTenant(provider neteye.TenantStorageProvider) *neteye.NetEyeTenant {
+// classisServerTenant is a tenant with a Classis Server on an External
+// database and on an external object store, which need nothing in the cluster.
+func classisServerTenant() *neteye.NetEyeTenant {
 	tenant := tenantResource()
-	tenant.Spec.Database = &neteye.TenantDatabaseSpec{Provider: provider}
+	tenant.Spec.Database = &neteye.TenantDatabaseSpec{Type: neteye.TenantDatabaseExternal, External: &neteye.TenantExternalDatabaseSpec{Host: "db.example.com", CASecret: neteye.NetEyeSecretKeySelector{Name: "db-ca", Key: "ca.crt"}}}
 	tenant.Spec.ObjectStorage = &neteye.TenantObjectStorageSpec{Provider: neteye.TenantStorageExternal, External: &neteye.TenantExternalObjectStorageSpec{Endpoint: "https://s3.example.com", Bucket: "tenant", CredentialsSecretName: "s3"}}
 	tenant.Spec.ClassisServer = &neteye.NetEyeClassisServerSpec{
 		Enabled:              true,
 		AdminUsersSecretName: "admin",
 		LogLevel:             "info",
 		Network:              neteye.ClassisServerNetworkSpec{AdminIngressCIDRs: []string{"10.0.1.0/24"}},
-	}
-	if provider == neteye.TenantStorageExternal {
-		tenant.Spec.Database.External = &neteye.TenantExternalDatabaseSpec{Host: "db.example.com", CASecret: neteye.NetEyeSecretKeySelector{Name: "db-ca", Key: "ca.crt"}}
-		tenant.Spec.ClassisServer.DBConnection = &neteye.ClassisServerDBConnectionSpec{
+		DBConnection: &neteye.ClassisServerDBConnectionSpec{
 			UsernameSecret: &neteye.NetEyeSecretKeySelector{Name: "db", Key: "username"},
 			PasswordSecret: &neteye.NetEyeSecretKeySelector{Name: "db", Key: "password"},
-		}
+		},
 	}
 	return tenant
 }
@@ -64,22 +60,6 @@ func classisServerTenant(provider neteye.TenantStorageProvider) *neteye.NetEyeTe
 // store provides: the admin users, the S3 key pair, the database credentials and
 // the CA of the database.
 func externalSecrets() []client.Object { return classisServerSecrets("admin", "s3", "db", "db-ca") }
-
-// installedCloudNativePG is the ClusterExtension of the CloudNativePG operator
-// once OLM installed it.
-func installedCloudNativePG() *unstructured.Unstructured {
-	extension := &unstructured.Unstructured{}
-	extension.SetGroupVersionKind(schema.GroupVersionKind{Group: "olm.operatorframework.io", Version: "v1", Kind: "ClusterExtension"})
-	extension.SetName("cloudnative-pg")
-	_ = unstructured.SetNestedSlice(extension.Object, []any{map[string]any{"type": "Installed", "status": "True"}}, "status", "conditions")
-	return extension
-}
-
-// cnpgSystemNamespaceObject is the namespace of the CloudNativePG operator as
-// neteye-setup creates it: the operator creates none.
-func cnpgSystemNamespaceObject() *corev1.Namespace {
-	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cnpg-system"}}
-}
 
 func classisServerSecrets(names ...string) []client.Object {
 	objects := make([]client.Object, 0, len(names))
@@ -108,7 +88,7 @@ func volumeNamed(pod corev1.PodSpec, name string) *corev1.Volume {
 }
 
 func TestClassisServerDeploymentIsHardenedAndStateless(t *testing.T) {
-	d := classisServerDeployment(classisServerTenant(neteye.TenantStorageLocal), "image", "sum", "secrets")
+	d := classisServerDeployment(classisServerTenant(), "image", "sum", "secrets")
 	if d.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType || *d.Spec.Replicas != 1 {
 		t.Errorf("strategy = %v replicas = %d, want Recreate with one replica", d.Spec.Strategy.Type, *d.Spec.Replicas)
 	}
@@ -133,19 +113,16 @@ func TestClassisServerDeploymentIsHardenedAndStateless(t *testing.T) {
 			t.Errorf("secret volume %q mode = %o, want 440", volume.Name, *volume.Secret.DefaultMode)
 		}
 	}
-	// The pods carry the marks the policies of the database and of the local
-	// object store admit.
-	for _, label := range []string{tenantDatabaseClientLabel, tenantObjectStorageClientLabel} {
-		if d.Spec.Template.Labels[label] != "true" {
-			t.Errorf("pod label %q = %q, want true", label, d.Spec.Template.Labels[label])
-		}
+	// The pods carry the mark the policy of the local object store admits.
+	if d.Spec.Template.Labels[tenantObjectStorageClientLabel] != "true" {
+		t.Errorf("pod label %q = %q, want true", tenantObjectStorageClientLabel, d.Spec.Template.Labels[tenantObjectStorageClientLabel])
 	}
 }
 
 // The Server reads its environment under CLASSIS_SERVER__ since the product
 // was renamed; the old FLEET_SERVER__ prefix is ignored by it.
 func TestClassisServerDeploymentUsesTheClassisNames(t *testing.T) {
-	d := classisServerDeployment(classisServerTenant(neteye.TenantStorageLocal), "image", "sum", "secrets")
+	d := classisServerDeployment(classisServerTenant(), "image", "sum", "secrets")
 	container := d.Spec.Template.Spec.Containers[0]
 	for _, env := range container.Env {
 		if strings.HasPrefix(env.Name, "FLEET_SERVER") {
@@ -160,22 +137,22 @@ func TestClassisServerDeploymentUsesTheClassisNames(t *testing.T) {
 	if len(container.Args) != 2 || container.Args[0] != "--config" || container.Args[1] != "/etc/classis/config/server.toml" {
 		t.Errorf("args = %v, want --config on the mounted server.toml", container.Args)
 	}
-	for _, name := range []string{string(classisServerComponentID), string(tenantDatabaseComponentID), string(tenantObjectStorageComponentID), classisServerConfigVersionAnnotation, classisServerSecretsVersionsAnnotation} {
+	for _, name := range []string{string(classisServerComponentID), string(tenantObjectStorageComponentID), classisServerConfigVersionAnnotation, classisServerSecretsVersionsAnnotation} {
 		if strings.Contains(name, "fleet") {
 			t.Errorf("%q still carries the old product name", name)
 		}
 	}
 }
 
-// The server connects to the PostgreSQL and to the object store of the tenant:
-// the CloudNativePG cluster and rustfs when they are local, the endpoints of
-// the spec when they are external.
+// The server connects to the PostgreSQL of the spec, and to the object store
+// of the tenant: rustfs when it is local, the endpoint of the spec when it is
+// external.
 func TestClassisServerConfigUsesTheStoresOfTheTenant(t *testing.T) {
-	local := classisServerTenant(neteye.TenantStorageLocal)
+	local := classisServerTenant()
 	local.Spec.ObjectStorage = &neteye.TenantObjectStorageSpec{Provider: neteye.TenantStorageLocal}
 	config := mustClassisServerConfig(t, local)
 	for _, want := range []string{
-		`host = "neteye-tenant-db-rw"`, "port = 5432", `dbname = "classis"`, `tls = true`,
+		`host = "db.example.com"`, "port = 5432", `dbname = "classis"`, `tls = true`, `ca_file = "/etc/classis/db-ca/ca.crt"`,
 		`endpoint = "https://neteye-tenant-s3.` + testTenant + `.svc:9000"`, `bucket = "` + testTenant + `"`, `region = "us-east-1"`, `prefix = "classis/"`,
 		`ca_file = "/etc/classis/s3-ca/ca.crt"`, `store = "postgres"`, `store = "s3"`, `listen = "0.0.0.0:4321"`, "[log]\nformat = \"json\"",
 	} {
@@ -188,7 +165,7 @@ func TestClassisServerConfigUsesTheStoresOfTheTenant(t *testing.T) {
 		t.Errorf("config names the database user:\n%s", config)
 	}
 
-	external := classisServerTenant(neteye.TenantStorageExternal)
+	external := classisServerTenant()
 	external.Spec.Database.External.Port = 5433
 	external.Spec.ObjectStorage.External.Region = "eu-west-1"
 	external.Spec.ClassisServer.DBConnection.DBName = "classis_prod"
@@ -219,18 +196,18 @@ func signerFingerprint(digit string) string { return strings.Repeat(digit, 64) }
 // The rendered file is valid TOML and decodes to the settings it was built
 // from, with no key the settings do not know.
 func TestClassisServerConfigDecodesToItsSettings(t *testing.T) {
-	local := classisServerTenant(neteye.TenantStorageLocal)
+	local := classisServerTenant()
 	local.Spec.ObjectStorage = &neteye.TenantObjectStorageSpec{Provider: neteye.TenantStorageLocal}
-	workloadIdentity := classisServerTenant(neteye.TenantStorageExternal)
+	workloadIdentity := classisServerTenant()
 	workloadIdentity.Spec.ObjectStorage.External.CredentialsSecretName = ""
 	for name, test := range map[string]struct {
 		tenant  *neteye.NetEyeTenant
 		signers []string
 	}{
 		"local":             {tenant: local},
-		"external":          {tenant: classisServerTenant(neteye.TenantStorageExternal)},
+		"external":          {tenant: classisServerTenant()},
 		"workload identity": {tenant: workloadIdentity},
-		"revoked signers":   {tenant: classisServerTenant(neteye.TenantStorageExternal), signers: []string{signerFingerprint("a"), signerFingerprint("b")}},
+		"revoked signers":   {tenant: classisServerTenant(), signers: []string{signerFingerprint("a"), signerFingerprint("b")}},
 	} {
 		config := mustClassisServerConfig(t, test.tenant, test.signers...)
 		var decoded classisServerFile
@@ -251,7 +228,7 @@ func TestClassisServerConfigDecodesToItsSettings(t *testing.T) {
 // [packages] section while none is revoked: a Classis Server release without
 // the list refuses the section.
 func TestClassisServerConfigListsTheRevokedPackageSigners(t *testing.T) {
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	for _, signers := range [][]string{nil, {}} {
 		if config := mustClassisServerConfig(t, tenant, signers...); strings.Contains(config, "packages") || strings.Contains(config, "revoked_signers") {
 			t.Errorf("with no revoked signer the configuration has a [packages] section:\n%s", config)
@@ -270,7 +247,7 @@ func TestClassisServerConfigListsTheRevokedPackageSigners(t *testing.T) {
 // tables to it.
 func TestClassisServerConfigEscapesTheValuesOfTheSpec(t *testing.T) {
 	hostile := "x\"\n[agents]\nauth = \"none\"\n\x01\x7f\\"
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	tenant.Spec.Database.External.Host = hostile
 	tenant.Spec.ObjectStorage.External.Endpoint = "https://" + hostile
 	tenant.Spec.ObjectStorage.External.Bucket = hostile
@@ -300,7 +277,7 @@ func TestClassisServerConfigEscapesTheValuesOfTheSpec(t *testing.T) {
 // An external object store without a credentials Secret is reached with the
 // workload identity of the platform: no key pair is configured or mounted.
 func TestClassisServerUsesTheWorkloadIdentityWithoutS3Credentials(t *testing.T) {
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	tenant.Spec.ObjectStorage.External.CredentialsSecretName = ""
 	if config := mustClassisServerConfig(t, tenant); strings.Contains(config, "secret_access_key_file") {
 		t.Errorf("config names a key pair:\n%s", config)
@@ -311,28 +288,23 @@ func TestClassisServerUsesTheWorkloadIdentityWithoutS3Credentials(t *testing.T) 
 	}
 }
 
-// The credentials of the server are the generated Secret on a local database,
-// and the Secret keys of dbConnection on an external one. Each volume projects
-// one key, so the pod sees nothing else of the Secret.
-func TestClassisServerTakesItsDatabaseCredentialsFromWhereTheProviderSays(t *testing.T) {
-	for provider, want := range map[neteye.TenantStorageProvider][3]string{
-		neteye.TenantStorageLocal:    {classisServerDBCredentialsSecretName, "username", "password"},
-		neteye.TenantStorageExternal: {"db", "username", "password"},
-	} {
-		tenant := classisServerTenant(provider)
-		if provider == neteye.TenantStorageExternal {
-			tenant.Spec.ClassisServer.DBConnection.PasswordSecret = &neteye.NetEyeSecretKeySelector{Name: "db", Key: "pw"}
-			want[2] = "pw"
-		}
-		pod := classisServerDeployment(tenant, "image", "sum", "secrets").Spec.Template.Spec
-		user := envNamed(pod.Containers[0], "CLASSIS_SERVER__DATABASE__POSTGRES__USER")
-		if user == nil || user.ValueFrom.SecretKeyRef.Name != want[0] || user.ValueFrom.SecretKeyRef.Key != want[1] {
-			t.Errorf("%s: user = %#v, want %s/%s", provider, user, want[0], want[1])
-		}
-		password := volumeNamed(pod, "db-password")
-		if password == nil || password.Secret.SecretName != want[0] || !reflect.DeepEqual(password.Secret.Items, []corev1.KeyToPath{{Key: want[2], Path: "password"}}) {
-			t.Errorf("%s: password volume = %#v", provider, password)
-		}
+// The credentials of the server are the Secret keys of dbConnection. Each
+// volume projects one key, so the pod sees nothing else of the Secret.
+func TestClassisServerTakesItsDatabaseCredentialsFromDBConnection(t *testing.T) {
+	tenant := classisServerTenant()
+	tenant.Spec.ClassisServer.DBConnection.PasswordSecret = &neteye.NetEyeSecretKeySelector{Name: "db-password", Key: "pw"}
+	pod := classisServerDeployment(tenant, "image", "sum", "secrets").Spec.Template.Spec
+	user := envNamed(pod.Containers[0], "CLASSIS_SERVER__DATABASE__POSTGRES__USER")
+	if user == nil || user.ValueFrom.SecretKeyRef.Name != "db" || user.ValueFrom.SecretKeyRef.Key != "username" {
+		t.Errorf("user = %#v, want db/username", user)
+	}
+	password := volumeNamed(pod, "db-password")
+	if password == nil || password.Secret.SecretName != "db-password" || !reflect.DeepEqual(password.Secret.Items, []corev1.KeyToPath{{Key: "pw", Path: "password"}}) {
+		t.Errorf("password volume = %#v, want the pw key of db-password alone", password)
+	}
+	ca := volumeNamed(pod, "db-ca")
+	if ca == nil || ca.Secret.SecretName != "db-ca" || !reflect.DeepEqual(ca.Secret.Items, []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}}) {
+		t.Errorf("db-ca volume = %#v, want the ca.crt key of db-ca alone", ca)
 	}
 }
 
@@ -341,7 +313,7 @@ func TestClassisServerTakesItsDatabaseCredentialsFromWhereTheProviderSays(t *tes
 func TestClassisServerImageFollowsTheNetEyeVersion(t *testing.T) {
 	for _, override := range []string{"", "registry.example/classis-server:dev"} {
 		t.Setenv(neteye.RelatedImageClassisServerEnv, override)
-		tenant := classisServerTenant(neteye.TenantStorageExternal)
+		tenant := classisServerTenant()
 		objects := append([]client.Object{plainNamespace(testTenant), tenant, netEyeResource()}, externalSecrets()...)
 		r, c := newTenantReconciler(t, objects...)
 		reconcileTenant(t, r)
@@ -366,7 +338,7 @@ func TestClassisServerImageFollowsTheNetEyeVersion(t *testing.T) {
 func TestClassisServerRefusesThePackageSignersTheNetEyeResourceRevokes(t *testing.T) {
 	ctx := context.Background()
 	netEye := netEyeResource()
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	r, c := newTenantReconciler(t, append([]client.Object{plainNamespace(testTenant), tenant, netEye}, externalSecrets()...)...)
 	observe := func() (config, version string) {
 		t.Helper()
@@ -446,7 +418,7 @@ func TestRevokedPackageSignersAreTheUnionOfTheNetEyeResources(t *testing.T) {
 
 // Without a NetEye resource the images are unknown, so the server waits.
 func TestClassisServerWaitsForTheNetEyeResource(t *testing.T) {
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	objects := append([]client.Object{plainNamespace(testTenant), tenant}, externalSecrets()...)
 	r, c := newTenantReconciler(t, objects...)
 	reconcileTenant(t, r)
@@ -455,31 +427,24 @@ func TestClassisServerWaitsForTheNetEyeResource(t *testing.T) {
 	}
 }
 
-func TestExternalClassisServerCreatesNoDatabase(t *testing.T) {
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
-	objects := append([]client.Object{plainNamespace(testTenant), cnpgSystemNamespaceObject(), tenant, netEyeResource()}, externalSecrets()...)
+// On external stores the server is deployed at once: nothing in the cluster
+// has to become ready first.
+func TestClassisServerOnExternalStoresIsDeployedAtOnce(t *testing.T) {
+	tenant := classisServerTenant()
+	objects := append([]client.Object{plainNamespace(testTenant), tenant, netEyeResource()}, externalSecrets()...)
 	r, c := newTenantReconciler(t, objects...)
 	reconcileTenant(t, r)
-	ctx := context.Background()
-
-	cluster := &unstructured.Unstructured{}
-	cluster.SetGroupVersionKind(cnpgClusterGVK)
-	if err := c.Get(ctx, types.NamespacedName{Namespace: testTenant, Name: tenantDatabaseName}, cluster); err == nil {
-		t.Error("a local database was created for an external one")
-	}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: testTenant, Name: classisServerName}, &appsv1.Deployment{}); err != nil {
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: classisServerName}, &appsv1.Deployment{}); err != nil {
 		t.Errorf("Deployment: %v", err)
 	}
 	// An external store is ready at once: the status does not name it.
-	for _, id := range []componentID{tenantDatabaseComponentID, tenantObjectStorageComponentID} {
-		if state, message := tenantComponentState(t, c, id); state != "" {
-			t.Errorf("component %s is %q: %q, want ready", id, state, message)
-		}
+	if state, message := tenantComponentState(t, c, tenantObjectStorageComponentID); state != "" {
+		t.Errorf("component %s is %q: %q, want ready", tenantObjectStorageComponentID, state, message)
 	}
 }
 
 func TestClassisServerWaitsForItsSecrets(t *testing.T) {
-	r, c := newTenantReconciler(t, plainNamespace(testTenant), classisServerTenant(neteye.TenantStorageExternal), netEyeResource())
+	r, c := newTenantReconciler(t, plainNamespace(testTenant), classisServerTenant(), netEyeResource())
 	reconcileTenant(t, r)
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: classisServerName}, &appsv1.Deployment{}); err == nil {
 		t.Error("the Deployment exists without its Secrets")
@@ -496,7 +461,7 @@ func TestClassisServerWaitsForItsSecrets(t *testing.T) {
 }
 
 func TestDisabledClassisServerLosesItsDeploymentOnly(t *testing.T) {
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	objects := append([]client.Object{plainNamespace(testTenant), tenant, netEyeResource()}, externalSecrets()...)
 	r, c := newTenantReconciler(t, objects...)
 	reconcileTenant(t, r)
@@ -520,9 +485,9 @@ func TestDisabledClassisServerLosesItsDeploymentOnly(t *testing.T) {
 // ready does not block the deletion of its Deployment.
 func TestDisabledClassisServerDoesNotWaitForTheStores(t *testing.T) {
 	r := &NetEyeTenantReconciler{}
-	tenant := classisServerTenant(neteye.TenantStorageLocal)
+	tenant := classisServerTenant()
 	nodes, _ := r.classisServerComponents(context.Background(), tenant)
-	if want := []componentID{tenantNamespaceComponentID, tenantDatabaseComponentID, tenantObjectStorageComponentID}; len(nodes) != 1 || !reflect.DeepEqual(nodes[0].Dependencies, want) {
+	if want := []componentID{tenantNamespaceComponentID, tenantObjectStorageComponentID}; len(nodes) != 1 || !reflect.DeepEqual(nodes[0].Dependencies, want) {
 		t.Errorf("enabled server nodes = %+v, want one node depending on %v", nodes, want)
 	}
 
@@ -536,7 +501,7 @@ func TestDisabledClassisServerDoesNotWaitForTheStores(t *testing.T) {
 // A tenant that bypassed the webhook without an object store is not served:
 // the server reports the rule it breaks.
 func TestClassisServerRefusesATenantWithoutObjectStorage(t *testing.T) {
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	tenant.Spec.ObjectStorage = nil
 	objects := append([]client.Object{plainNamespace(testTenant), tenant, netEyeResource()}, externalSecrets()...)
 	r, c := newTenantReconciler(t, objects...)
@@ -550,7 +515,7 @@ func TestClassisServerRefusesATenantWithoutObjectStorage(t *testing.T) {
 // external stores no Certificate is requested, and the Deployment is created
 // once its Secrets exist, with no Secret for any key of the agents.
 func TestClassisServerNeedsNoCertificateAndNoAgentKey(t *testing.T) {
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	objects := append([]client.Object{plainNamespace(testTenant), tenant, netEyeResource()}, externalSecrets()...)
 	r, c := newTenantReconciler(t, objects...)
 	reconcileTenant(t, r)
@@ -567,7 +532,7 @@ func TestClassisServerNeedsNoCertificateAndNoAgentKey(t *testing.T) {
 // The configuration has no TLS section and no [agents] section: the Server refuses
 // both, and it admits the agents without checking them.
 func TestClassisServerConfigHasNoTLSAndNoAgentsSection(t *testing.T) {
-	config := mustClassisServerConfig(t, classisServerTenant(neteye.TenantStorageLocal))
+	config := mustClassisServerConfig(t, classisServerTenant())
 	for _, removed := range []string{"[tls]", "[rest.tls]", "[client_ca]", "[enrolment]", "[agents", "jwt", "client_ca_file", "tls.crt"} {
 		if strings.Contains(config, removed) {
 			t.Errorf("config holds %q, the server refuses it or it is gone:\n%s", removed, config)
@@ -583,7 +548,7 @@ func TestClassisServerConfigHasNoTLSAndNoAgentsSection(t *testing.T) {
 // The probes ask over plain HTTP, and the startup probe outlasts the 180 s the
 // server retries PostgreSQL and S3 at startup.
 func TestClassisServerStartupProbeOutlastsTheServerRetries(t *testing.T) {
-	probe := classisServerDeployment(classisServerTenant(neteye.TenantStorageLocal), "image", "sum", "secrets").Spec.Template.Spec.Containers[0].StartupProbe
+	probe := classisServerDeployment(classisServerTenant(), "image", "sum", "secrets").Spec.Template.Spec.Containers[0].StartupProbe
 	if total := probe.PeriodSeconds * probe.FailureThreshold; total < 200 {
 		t.Errorf("startup probe allows %d s, want at least 200", total)
 	}
@@ -595,7 +560,7 @@ func TestClassisServerStartupProbeOutlastsTheServerRetries(t *testing.T) {
 // No Secret volume belongs to the agents, and none is left over from the TLS
 // days: of the certificate of the local object store only its CA is mounted.
 func TestClassisServerMountsNoAgentKeyNorTLS(t *testing.T) {
-	tenant := classisServerTenant(neteye.TenantStorageLocal)
+	tenant := classisServerTenant()
 	tenant.Spec.ObjectStorage = &neteye.TenantObjectStorageSpec{Provider: neteye.TenantStorageLocal}
 	pod := classisServerDeployment(tenant, "image", "sum", "secrets").Spec.Template.Spec
 	for _, volume := range pod.Volumes {
@@ -613,7 +578,7 @@ func TestClassisServerMountsNoAgentKeyNorTLS(t *testing.T) {
 // A component that waits for another, here the Deployment, is looked at again as soon
 // as NetEyeReconciler looks at its own waiting components, not after the interval of a failure.
 func TestClassisServerWaitingComponentsAreRequeuedQuickly(t *testing.T) {
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	objects := append([]client.Object{plainNamespace(testTenant), tenant, netEyeResource()}, externalSecrets()...)
 	r, _ := newTenantReconciler(t, objects...)
 	result, err := r.Reconcile(context.Background(), requestFor(&neteye.NetEyeTenant{ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: testTenant}}))
@@ -631,7 +596,7 @@ func TestClassisServerWaitingComponentsAreRequeuedQuickly(t *testing.T) {
 // The CA bundle of the tenant is the CA of an external object store; a local
 // one is verified against the CA of the tenant instead.
 func TestClassisServerTrustsTheCABundleForAnExternalObjectStore(t *testing.T) {
-	tenant := classisServerTenant(neteye.TenantStorageLocal)
+	tenant := classisServerTenant()
 	tenant.Spec.CABundle = &neteye.NetEyeConfigMapKeySelector{Name: "tenant-ca-bundle", Key: "ca.pem"}
 	if config := mustClassisServerConfig(t, tenant); !strings.Contains(config, `ca_file = "/etc/classis/ca-bundle/ca.pem"`) {
 		t.Errorf("config has no S3 ca_file:\n%s", config)
@@ -661,7 +626,7 @@ func peerless(rules []any, peerKey string) []any {
 
 func TestClassisServerNetworkPoliciesAreWidenedWherePeersCannotBeNamed(t *testing.T) {
 	// External stores: the database and S3 ports are open to any destination.
-	external := classisServerTenant(neteye.TenantStorageExternal)
+	external := classisServerTenant()
 	external.Spec.Database.External.Port = 5433
 	external.Spec.ObjectStorage.External.Endpoint = "https://s3.example.com:9000"
 	server := classisServerNetworkPolicySpec(external)
@@ -682,11 +647,17 @@ func TestClassisServerNetworkPoliciesAreWidenedWherePeersCannotBeNamed(t *testin
 		t.Fatalf("ingress without adminIngressCIDRs = %v, want the agent plane alone", got)
 	}
 
-	// Local stores: every egress names its peer.
-	local := classisServerTenant(neteye.TenantStorageLocal)
+	// A local object store: only the database port is open to any destination.
+	local := classisServerTenant()
 	local.Spec.ObjectStorage = &neteye.TenantObjectStorageSpec{Provider: neteye.TenantStorageLocal}
-	if got := peerless(classisServerNetworkPolicySpec(local)["egress"].([]any), "to"); len(got) != 0 {
-		t.Errorf("egress to any destination with local stores: %v", got)
+	if got := peerless(classisServerNetworkPolicySpec(local)["egress"].([]any), "to"); !reflect.DeepEqual(got, []any{resources.NetworkPolicyPorts("TCP", 5432)}) {
+		t.Errorf("egress to any destination with a local object store = %v, want 5432 alone", got)
+	}
+
+	// An external object store on the port of the database: the port is listed once.
+	external.Spec.Database.External.Port = 9000
+	if got := peerless(classisServerNetworkPolicySpec(external)["egress"].([]any), "to"); !reflect.DeepEqual(got, []any{resources.NetworkPolicyPorts("TCP", 9000)}) {
+		t.Errorf("egress to any destination on a shared port = %v, want 9000 once", got)
 	}
 }
 

@@ -90,7 +90,10 @@ type NetEyeTenantSpec struct {
 	// +kubebuilder:validation:Optional
 	Alyvix *NetEyeAlyvixSpec `json:"alyvix,omitempty"`
 
-	// Database is the PostgreSQL of the tenant, shared by all its services.
+	// Database is the PostgreSQL of the tenant, shared by the services of the
+	// tenant that need one: each service has a database and a role of its own
+	// on it. Once set, it cannot be removed and its type cannot change: moving
+	// the records to another PostgreSQL is a migration, not an edit.
 	// +kubebuilder:validation:Optional
 	Database *TenantDatabaseSpec `json:"database,omitempty"`
 

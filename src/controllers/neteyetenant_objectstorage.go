@@ -342,6 +342,16 @@ func tenantObjectStorageBucketJobSpec(tenant *neteye.NetEyeTenant, image string,
 	}
 }
 
+// tenantStorageComponents returns the lifecycle node and the operation of the
+// object store of the tenant, when it has one.
+func (r *NetEyeTenantReconciler) tenantStorageComponents(ctx context.Context, tenant *neteye.NetEyeTenant) ([]lifecycleNode, map[componentID]componentOperation) {
+	if tenant.Spec.ObjectStorage == nil {
+		return nil, nil
+	}
+	return []lifecycleNode{{ID: tenantObjectStorageComponentID, Dependencies: []componentID{tenantNamespaceComponentID}}},
+		map[componentID]componentOperation{tenantObjectStorageComponentID: func() (componentResult, error) { return r.reconcileTenantObjectStorage(ctx, tenant) }}
+}
+
 // reconcileTenantObjectStorage runs the local object store of the tenant: the
 // CA of the tenant and the certificate of the store, its credentials, its
 // volume, rustfs and its Service and policy, and the bucket. An external store

@@ -25,7 +25,7 @@ import (
 // classisServerTenantWithoutUsers is a tenant whose spec names no users Secret, so
 // the operator generates the administrator.
 func classisServerTenantWithoutUsers() *neteye.NetEyeTenant {
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	tenant.Spec.ClassisServer.AdminUsersSecretName = ""
 	return tenant
 }
@@ -183,7 +183,7 @@ func TestClassisServerDoesNotOverwriteUsersWithoutTheirPassword(t *testing.T) {
 // A spec that names its users Secret keeps the behavior of before: the operator
 // generates nothing and mounts that Secret.
 func TestClassisServerWithItsOwnUsersSecretGeneratesNothing(t *testing.T) {
-	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenant(neteye.TenantStorageExternal), netEyeResource()}, externalSecrets()...)
+	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenant(), netEyeResource()}, externalSecrets()...)
 	r, c := newTenantReconciler(t, objects...)
 	reconcileTenant(t, r)
 	for _, name := range []string{"classis-server-admin", "classis-server-admin-users"} {
@@ -220,7 +220,7 @@ func secretsVersionsOf(t *testing.T, c client.Client) string {
 // A reconciliation without a write changes nothing. The template names resource
 // versions, never a digest of the data of a Secret.
 func TestClassisServerRestartsWhenAMountedSecretChanges(t *testing.T) {
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	tenant.Spec.CABundle = &neteye.NetEyeConfigMapKeySelector{Name: "bundle", Key: "ca.pem"}
 	bundle := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: "bundle"}, Data: map[string]string{"ca.pem": "one"}}
 	objects := []client.Object{plainNamespace(testTenant), tenant, bundle, netEyeResource(),

@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -25,7 +26,7 @@ import (
 // localObjectStorageTenant is a tenant with a local object store and an
 // external database, which needs nothing in the cluster.
 func localObjectStorageTenant() *neteye.NetEyeTenant {
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	tenant.Spec.ObjectStorage = &neteye.TenantObjectStorageSpec{Provider: neteye.TenantStorageLocal, Local: &neteye.TenantLocalObjectStorageSpec{StorageClassName: "local-path"}}
 	return tenant
 }
@@ -254,7 +255,7 @@ func TestLocalObjectStorageNetworkPolicyAdmitsTheMarkedClients(t *testing.T) {
 // An external object store creates nothing, and its bucket is the one of the
 // spec.
 func TestExternalObjectStorageCreatesNothing(t *testing.T) {
-	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenant(neteye.TenantStorageExternal), netEyeResource()}, externalSecrets()...)
+	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenant(), netEyeResource()}, externalSecrets()...)
 	r, c := newTenantReconciler(t, objects...)
 	reconcileTenant(t, r)
 	for _, object := range []client.Object{&appsv1.Deployment{}, &corev1.PersistentVolumeClaim{}, &corev1.Secret{}} {
@@ -266,7 +267,32 @@ func TestExternalObjectStorageCreatesNothing(t *testing.T) {
 			t.Errorf("%T %q exists for an external store: %v", object, name, err)
 		}
 	}
-	if config := mustClassisServerConfig(t, classisServerTenant(neteye.TenantStorageExternal)); !strings.Contains(config, `bucket = "tenant"`) {
+	if config := mustClassisServerConfig(t, classisServerTenant()); !strings.Contains(config, `bucket = "tenant"`) {
 		t.Errorf("config:\n%s", config)
 	}
+}
+
+func getUnstructured(t *testing.T, c client.Client, gvk schema.GroupVersionKind, name string) *unstructured.Unstructured {
+	t.Helper()
+	object := &unstructured.Unstructured{}
+	object.SetGroupVersionKind(gvk)
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: name}, object); err != nil {
+		t.Fatalf("%s %q: %v", gvk.Kind, name, err)
+	}
+	return object
+}
+
+func setStatus(t *testing.T, c client.Client, object *unstructured.Unstructured, value any, fields ...string) {
+	t.Helper()
+	if err := unstructured.SetNestedField(object.Object, value, append([]string{"status"}, fields...)...); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update(context.Background(), object); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func markConditionReady(t *testing.T, c client.Client, object *unstructured.Unstructured) {
+	t.Helper()
+	setStatus(t, c, object, []any{map[string]any{"type": "Ready", "status": "True"}}, "conditions")
 }

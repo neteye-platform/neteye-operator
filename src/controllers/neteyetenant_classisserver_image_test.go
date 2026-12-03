@@ -62,7 +62,7 @@ func TestPinnedClassisServerImageAcceptsTheRenderedConfiguration(t *testing.T) {
 	if output, err := exec.CommandContext(pull, "docker", "pull", "--quiet", image).CombinedOutput(); err != nil { //nolint:gosec // the image is the one the operator pins
 		t.Fatalf("docker pull %s: %v\n%s", image, err, output)
 	}
-	tenant := classisServerTenant(neteye.TenantStorageExternal)
+	tenant := classisServerTenant()
 	signers := []string{strings.Repeat("a", 64), strings.Repeat("b", 64)}
 
 	t.Run("without revoked signers", func(t *testing.T) {

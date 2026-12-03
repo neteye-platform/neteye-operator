@@ -11,6 +11,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,9 +35,10 @@ func SetupNetEyeTenantWebhookWithManager(mgr ctrl.Manager) error {
 
 // NetEyeTenantValidator validates the NetEyeTenant rules that the CRD schema
 // cannot express: the version transitions, the namespace of a tenant, a
-// display name that is unique among tenants, and the database and the object
-// store of the Classis Server, which depend on several fields of the spec. The
-// CRD validates everything that depends on one field only.
+// display name that is unique among tenants, the rules of spec.database, and
+// the database and the object store of the Classis Server, which depend on
+// several fields of the spec. The CRD validates everything that depends on one
+// field only.
 type NetEyeTenantValidator struct {
 	reader client.Reader
 }
@@ -47,6 +49,7 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 	if err := validateVersionOnCreate(obj.Spec.Version); err != nil {
 		errors = append(errors, err)
 	}
+	errors = append(errors, validateDatabase(nil, obj)...)
 	errors = append(errors, ValidateClassisServer(obj)...)
 	if len(errors) == 0 {
 		checks, err := v.validateNotNewerThanNetEye(ctx, obj)
@@ -64,15 +67,16 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 
 // ValidateUpdate validates NetEyeTenant resources on update. The name and the
 // namespace of a resource never change. The version follows the rules of the
-// NetEye resource, the database of the Classis Server is checked again, the
-// stores of the tenant are never removed, and a new display name must be
-// unique. An update of a tenant that is being deleted, such as the removal of
+// NetEye resource, the database keeps its type, the database of the Classis
+// Server is checked again, the stores of the tenant are never removed, and a
+// new display name must be unique. An update of a tenant that is being deleted, such as the removal of
 // its finalizer, is always accepted.
 func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *NetEyeTenant) (admission.Warnings, error) {
 	if !newObj.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
-	errors := ValidateClassisServer(newObj)
+	errors := validateDatabase(oldObj, newObj)
+	errors = append(errors, ValidateClassisServer(newObj)...)
 	errors = append(errors, validateStoresKept(oldObj, newObj)...)
 	if err := validateVersionOnUpdate(oldObj.Spec.Version, newObj.Spec.Version); err != nil {
 		errors = append(errors, err)
@@ -94,9 +98,8 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 }
 
 // ValidateClassisServer enforces that a Classis Server has the database and
-// the object store of the tenant, and that its credentials come from where the
-// database provider says: the operator generates them for a local database,
-// and an external database names them.
+// the object store of the tenant, and that dbConnection names its credentials
+// on an External database.
 func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
 	server := tenant.Spec.ClassisServer
 	if server == nil {
@@ -112,37 +115,50 @@ func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
 	}
 	connection := server.DBConnection
 	path := field.NewPath("spec", "classisServer", "dbConnection")
-	switch database.Provider {
-	case TenantStorageExternal:
+	if database.Type == TenantDatabaseExternal {
 		if connection == nil || connection.UsernameSecret == nil {
-			errors = append(errors, field.Required(path.Child("usernameSecret"), "required when spec.database.provider is external"))
+			errors = append(errors, field.Required(path.Child("usernameSecret"), "required when spec.database.type is External"))
 		}
 		if connection == nil || connection.PasswordSecret == nil {
-			errors = append(errors, field.Required(path.Child("passwordSecret"), "required when spec.database.provider is external"))
-		}
-	case TenantStorageLocal:
-		if connection != nil && connection.UsernameSecret != nil {
-			errors = append(errors, field.Forbidden(path.Child("usernameSecret"), "must not be set when spec.database.provider is local: the operator generates the credentials"))
-		}
-		if connection != nil && connection.PasswordSecret != nil {
-			errors = append(errors, field.Forbidden(path.Child("passwordSecret"), "must not be set when spec.database.provider is local: the operator generates the credentials"))
+			errors = append(errors, field.Required(path.Child("passwordSecret"), "required when spec.database.type is External"))
 		}
 	}
 	return errors
 }
 
-// validateStoresKept refuses the removal of the database or of the object store
-// of a tenant. The CRD keeps their provider immutable, but its rule compares
-// the old and the new store only when both exist: removing a store and adding
-// it again with another provider would move the records without a migration.
-// A store can be added to a tenant that has none.
+// validateStoresKept refuses the removal of the object store of a tenant. The
+// CRD keeps its provider immutable, but its rule compares the old and the new
+// store only when both exist: removing the store and adding it again with
+// another provider would move the records without a migration. A store can be
+// added to a tenant that has none.
 func validateStoresKept(oldObj, newObj *NetEyeTenant) field.ErrorList {
 	var errors field.ErrorList
-	if oldObj.Spec.Database != nil && newObj.Spec.Database == nil {
-		errors = append(errors, field.Forbidden(field.NewPath("spec", "database"), "must not be removed once set: its provider is immutable"))
-	}
 	if oldObj.Spec.ObjectStorage != nil && newObj.Spec.ObjectStorage == nil {
 		errors = append(errors, field.Forbidden(field.NewPath("spec", "objectStorage"), "must not be removed once set: its provider is immutable"))
+	}
+	return errors
+}
+
+// validateDatabase enforces the rules of spec.database that span its fields:
+// the member of its type is set, the type never changes, and the database is
+// never removed, which would let it come back with another type. oldObj is nil
+// on create. These are not CEL rules because OLM refuses a CRD upgrade that
+// changes one; a later version of the API can move them to CEL.
+func validateDatabase(oldObj, newObj *NetEyeTenant) field.ErrorList {
+	path := field.NewPath("spec", "database")
+	database := newObj.Spec.Database
+	if database == nil {
+		if oldObj != nil && oldObj.Spec.Database != nil {
+			return field.ErrorList{field.Forbidden(path, "must not be removed once set")}
+		}
+		return nil
+	}
+	var errors field.ErrorList
+	if oldObj != nil && oldObj.Spec.Database != nil {
+		errors = append(errors, apivalidation.ValidateImmutableField(database.Type, oldObj.Spec.Database.Type, path.Child("type"))...)
+	}
+	if database.Type == TenantDatabaseExternal && database.External == nil {
+		errors = append(errors, field.Required(path.Child("external"), "required when type is External"))
 	}
 	return errors
 }

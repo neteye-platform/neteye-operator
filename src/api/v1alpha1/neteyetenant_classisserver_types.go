@@ -5,7 +5,7 @@ package v1alpha1
 
 const (
 	// DefaultClassisServerDBName is the database of the Classis Server on the
-	// PostgreSQL of the tenant, and the name of its role on a local one.
+	// PostgreSQL of the tenant.
 	DefaultClassisServerDBName = "classis"
 	// DefaultClassisServerObjectStoragePrefix is the key prefix the Classis
 	// Server owns in the bucket of the tenant.
@@ -24,10 +24,8 @@ type NetEyeClassisServerSpec struct {
 	Enabled bool `json:"enabled"`
 
 	// DBConnection is how the server connects to the PostgreSQL of the tenant.
-	// With a local database the operator creates the database and its role,
-	// and generates the credentials in the Secret classis-db-credentials, so
-	// only dbName may be set. With an external database the database and the
-	// role must exist, and usernameSecret and passwordSecret are required.
+	// The database and the role must exist, and usernameSecret and
+	// passwordSecret are required.
 	// +kubebuilder:validation:Optional
 	DBConnection *ClassisServerDBConnectionSpec `json:"dbConnection,omitempty"`
 
@@ -68,21 +66,18 @@ type NetEyeClassisServerSpec struct {
 // PostgreSQL of the tenant: the host, the port and the CA come from
 // spec.database.
 type ClassisServerDBConnectionSpec struct {
-	// DBName is the database of the server. On a local database it is also the
-	// name of the role the operator creates.
+	// DBName is the database of the server.
 	// +kubebuilder:default=classis
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z_][a-z0-9_]*$`
 	DBName string `json:"dbName,omitempty"`
 
-	// UsernameSecret references the Secret key that holds the user name. Only
-	// for an external database.
+	// UsernameSecret references the Secret key that holds the user name.
 	// +kubebuilder:validation:Optional
 	UsernameSecret *NetEyeSecretKeySelector `json:"usernameSecret,omitempty"`
 
-	// PasswordSecret references the Secret key that holds the password. Only
-	// for an external database.
+	// PasswordSecret references the Secret key that holds the password.
 	// +kubebuilder:validation:Optional
 	PasswordSecret *NetEyeSecretKeySelector `json:"passwordSecret,omitempty"`
 }
