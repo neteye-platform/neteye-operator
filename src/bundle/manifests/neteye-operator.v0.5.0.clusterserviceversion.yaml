@@ -472,6 +472,8 @@ spec:
                   value: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
                 - name: RELATED_IMAGE_CLASSIS_SERVER_4_52
                   value: ghcr.io/neteye-platform/classis-server:0.3.0@sha256:8eeeae3351c007737233d1f5aaa836d972213c0188143e1f11c97fa4654ca290
+                - name: RELATED_IMAGE_CLASSIS_PACKAGES_4_52
+                  value: ghcr.io/neteye-platform/classis-packages:0.3.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
                 image: ghcr.io/neteye-platform/neteye-operator:0.5.0
                 imagePullPolicy: Always
                 name: manager
@@ -577,6 +579,8 @@ spec:
     name: neteye-guacd-4-52
   - image: ghcr.io/neteye-platform/classis-server:0.3.0@sha256:8eeeae3351c007737233d1f5aaa836d972213c0188143e1f11c97fa4654ca290
     name: neteye-classis-server-4-52
+  - image: ghcr.io/neteye-platform/classis-packages:0.3.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    name: neteye-classis-packages-4-52
   version: 0.5.0
   webhookdefinitions:
   - admissionReviewVersions:
