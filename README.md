@@ -187,6 +187,7 @@ spec:
   database:
     type: External
     external:
+      # A DNS name or an IP address, without a scheme or a port.
       host: pg.example.com
       # The default is 5432.
       port: 5432

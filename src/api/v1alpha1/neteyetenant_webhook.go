@@ -6,12 +6,14 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
+	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -106,9 +108,10 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 }
 
 // validateDatabase enforces the rules of spec.database that span its fields:
-// the member of its type is set, the type never changes, and the database is
-// never removed, which would let it come back with another type. oldObj is nil
-// on create. These are not CEL rules because OLM refuses a CRD upgrade that
+// the member of its type is set, the host of an external database is a DNS
+// name or an IP address, the type never changes, and the database is never
+// removed, which would let it come back with another type. oldObj is nil on
+// create. These are not CEL rules because OLM refuses a CRD upgrade that
 // changes one; a later version of the API can move them to CEL.
 func validateDatabase(oldObj, newObj *NetEyeTenant) field.ErrorList {
 	path := field.NewPath("spec", "database")
@@ -126,7 +129,15 @@ func validateDatabase(oldObj, newObj *NetEyeTenant) field.ErrorList {
 	if database.Type == TenantDatabaseExternal && database.External == nil {
 		errors = append(errors, field.Required(path.Child("external"), "required when type is External"))
 	}
+	if external := database.External; external != nil && !isHost(external.Host) {
+		errors = append(errors, field.Invalid(path.Child("external", "host"), external.Host, "must be a DNS name or an IP address, without a scheme, a port or a path"))
+	}
 	return errors
+}
+
+// isHost tells whether host is a lowercase DNS name or an IP address.
+func isHost(host string) bool {
+	return net.ParseIP(host) != nil || len(utilvalidation.IsDNS1123Subdomain(host)) == 0
 }
 
 // ValidateDelete allows NetEyeTenant deletion.

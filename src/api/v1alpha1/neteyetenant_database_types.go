@@ -35,7 +35,8 @@ type TenantDatabaseSpec struct {
 // CA of caSecret. The operator creates nothing on it: the databases and the
 // roles of the services must exist.
 type TenantExternalDatabaseSpec struct {
-	// Host is the DNS name or the IP address of the PostgreSQL.
+	// Host is the DNS name, in lowercase, or the IP address of the PostgreSQL,
+	// without a scheme or a port.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
