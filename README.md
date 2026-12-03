@@ -320,6 +320,14 @@ skips all earlier entries, so installations can upgrade straight to it from any
 older version. The release workflow rejects tags that do not exactly match the
 checked-in version or do not come from an allowed release source.
 
+To publish a bugfix release of an older line, backport the fixes to its
+`release/<major>.<minor>` branch and run the Release workflow by hand with
+`release-branch` set to that branch. The workflow bumps the patch version from
+the line's last tag and commits the bump to the branch. It adds the release to
+every channel whose head is on that line, and adds it to the skips of the next
+NetEye line's head. The default channel doesn't change, and the GitHub release
+isn't marked as latest.
+
 After validation, the workflow builds and publishes the operator and bundle
 images with SBOM and provenance attestations. It passes the release version to
 both image builds and records the resulting bundle digest. It then opens a
