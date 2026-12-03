@@ -113,6 +113,63 @@ spec:
                 required:
                 - name
                 type: object
+              database:
+                description: |-
+                  Database is the PostgreSQL of the tenant, shared by the services of the
+                  tenant that need one: each service has a database and a role of its own
+                  on it. Once set, it cannot be removed and its type cannot change: moving
+                  the records to another PostgreSQL is a migration, not an edit.
+                properties:
+                  external:
+                    description: External is the PostgreSQL of type External.
+                    properties:
+                      caSecret:
+                        description: |-
+                          CASecret selects the key of a Secret of the tenant namespace that holds
+                          the PEM of the CA that signs the certificate of the PostgreSQL.
+                        properties:
+                          key:
+                            description: Key is the key inside the Secret containing
+                              the referenced value.
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the name of the Secret containing
+                              the referenced value.
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      host:
+                        description: |-
+                          Host is the DNS name, in lowercase, or the IP address of the PostgreSQL,
+                          without a scheme or a port.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      port:
+                        description: Port is the port of the PostgreSQL. The default
+                          is 5432.
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                    required:
+                    - caSecret
+                    - host
+                    type: object
+                  type:
+                    description: |-
+                      Type says who runs the database: External for a PostgreSQL that someone
+                      else runs, described by external.
+                    enum:
+                    - External
+                    type: string
+                required:
+                - type
+                type: object
               displayName:
                 description: |-
                   DisplayName is the name of the tenant that people see and use. It can

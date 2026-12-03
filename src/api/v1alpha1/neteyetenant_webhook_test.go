@@ -252,3 +252,93 @@ func TestNetEyeTenantSpecDefaults(t *testing.T) {
 		t.Errorf("CA bundle = %#v, want the name that was set and the default key", got)
 	}
 }
+
+func externalTestDatabase() *TenantDatabaseSpec {
+	return &TenantDatabaseSpec{Type: TenantDatabaseExternal, External: &TenantExternalDatabaseSpec{Host: "pg.example.com", CASecret: NetEyeSecretKeySelector{Name: "pg-ca", Key: "ca.crt"}}}
+}
+
+// An External database needs its member, with a host that is a DNS name or an
+// IP address, on create and on update.
+func TestNetEyeTenantValidatorChecksTheMemberOfTheDatabase(t *testing.T) {
+	on := func(host string) *TenantDatabaseSpec {
+		database := externalTestDatabase()
+		database.External.Host = host
+		return database
+	}
+	const badHost = "spec.database.external.host: Invalid value"
+	cases := []struct {
+		name     string
+		database *TenantDatabaseSpec
+		want     string
+	}{
+		{name: "no database"},
+		{name: "external", database: externalTestDatabase()},
+		{name: "external without its member", database: &TenantDatabaseSpec{Type: TenantDatabaseExternal}, want: "spec.database.external: Required value"},
+		{name: "service of the namespace", database: on("postgres")},
+		{name: "IPv4 address", database: on("10.0.0.5")},
+		{name: "IPv6 address", database: on("2001:db8::1")},
+		{name: "host with a port", database: on("pg:5432"), want: badHost},
+		{name: "URL", database: on("postgres://pg"), want: badHost},
+		{name: "host with a path", database: on("pg.example.com/db"), want: badHost},
+		{name: "bracketed IPv6 address", database: on("[2001:db8::1]"), want: badHost},
+		{name: "uppercase", database: on("PG.example.com"), want: badHost},
+		{name: "surrounding whitespace", database: on(" pg.example.com"), want: badHost},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+			tenant.Spec.Database = tc.database
+			_, created := tenantValidator(t).ValidateCreate(context.Background(), tenant)
+			_, updated := tenantValidator(t).ValidateUpdate(context.Background(), tenant.DeepCopy(), tenant)
+			for verb, err := range map[string]error{"create": created, "update": updated} {
+				if tc.want == "" && err != nil {
+					t.Errorf("%s: valid tenant rejected: %v", verb, err)
+				}
+				if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+					t.Errorf("%s: error = %v, want %q", verb, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// The database of a tenant can be added and edited, but its type never
+// changes and it is never removed, except while the tenant is being deleted.
+func TestNetEyeTenantValidatorKeepsTheDatabaseOfTheTenant(t *testing.T) {
+	bare := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+	withDatabase := bare.DeepCopy()
+	withDatabase.Spec.Database = externalTestDatabase()
+	moved := withDatabase.DeepCopy()
+	moved.Spec.Database.External.Host = "pg2.example.com"
+	moved.Spec.Database.External.Port = 6432
+	// No other type exists yet: the rule must hold for the next one.
+	retyped := withDatabase.DeepCopy()
+	retyped.Spec.Database.Type = "Local"
+	deleting := bare.DeepCopy()
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+
+	v := tenantValidator(t)
+	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
+		"adding the database":           {bare, withDatabase},
+		"editing the database":          {withDatabase, moved},
+		"removing it while deleting":    {withDatabase, deleting},
+		"keeping a tenant without one":  {bare, bare.DeepCopy()},
+		"keeping a tenant with the one": {withDatabase, withDatabase.DeepCopy()},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	for name, update := range map[string]struct {
+		old, new *NetEyeTenant
+		want     string
+	}{
+		"removing the database": {withDatabase, bare, "spec.database: Forbidden"},
+		"changing the type":     {withDatabase, retyped, "spec.database.type: Invalid value"},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err == nil || !strings.Contains(err.Error(), update.want) {
+			t.Errorf("%s: error = %v, want %q", name, err, update.want)
+		}
+	}
+}
