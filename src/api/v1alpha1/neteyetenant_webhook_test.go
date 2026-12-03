@@ -340,8 +340,15 @@ func externalTestDatabase() *TenantDatabaseSpec {
 	return &TenantDatabaseSpec{Type: TenantDatabaseExternal, External: &TenantExternalDatabaseSpec{Host: "pg.example.com", CASecret: NetEyeSecretKeySelector{Name: "pg-ca", Key: "ca.crt"}}}
 }
 
-// An External database needs its member, on create and on update.
+// An External database needs its member, with a host that is a DNS name or an
+// IP address, on create and on update.
 func TestNetEyeTenantValidatorChecksTheMemberOfTheDatabase(t *testing.T) {
+	on := func(host string) *TenantDatabaseSpec {
+		database := externalTestDatabase()
+		database.External.Host = host
+		return database
+	}
+	const badHost = "spec.database.external.host: Invalid value"
 	cases := []struct {
 		name     string
 		database *TenantDatabaseSpec
@@ -350,6 +357,15 @@ func TestNetEyeTenantValidatorChecksTheMemberOfTheDatabase(t *testing.T) {
 		{name: "no database"},
 		{name: "external", database: externalTestDatabase()},
 		{name: "external without its member", database: &TenantDatabaseSpec{Type: TenantDatabaseExternal}, want: "spec.database.external: Required value"},
+		{name: "service of the namespace", database: on("postgres")},
+		{name: "IPv4 address", database: on("10.0.0.5")},
+		{name: "IPv6 address", database: on("2001:db8::1")},
+		{name: "host with a port", database: on("pg:5432"), want: badHost},
+		{name: "URL", database: on("postgres://pg"), want: badHost},
+		{name: "host with a path", database: on("pg.example.com/db"), want: badHost},
+		{name: "bracketed IPv6 address", database: on("[2001:db8::1]"), want: badHost},
+		{name: "uppercase", database: on("PG.example.com"), want: badHost},
+		{name: "surrounding whitespace", database: on(" pg.example.com"), want: badHost},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

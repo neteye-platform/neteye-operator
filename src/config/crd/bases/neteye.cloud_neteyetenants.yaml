@@ -266,8 +266,9 @@ spec:
                         - name
                         type: object
                       host:
-                        description: Host is the DNS name or the IP address of the
-                          PostgreSQL.
+                        description: |-
+                          Host is the DNS name, in lowercase, or the IP address of the PostgreSQL,
+                          without a scheme or a port.
                         maxLength: 253
                         minLength: 1
                         type: string
