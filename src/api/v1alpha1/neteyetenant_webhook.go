@@ -11,6 +11,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,9 +35,10 @@ func SetupNetEyeTenantWebhookWithManager(mgr ctrl.Manager) error {
 
 // NetEyeTenantValidator validates the NetEyeTenant rules that the CRD schema
 // cannot express: the version transitions, the namespace of a tenant, a
-// display name that is unique among tenants, and the addresses that the
-// Gateway of the tenant asks for, which no other Gateway asks for. The CRD validates everything
-// that depends on one field only.
+// display name that is unique among tenants, the addresses that the
+// Gateway of the tenant asks for, which no other Gateway asks for, and the
+// rules of spec.database. The CRD validates everything that depends on one
+// field only.
 type NetEyeTenantValidator struct {
 	reader client.Reader
 }
@@ -47,6 +49,7 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 	if err := validateVersionOnCreate(obj.Spec.Version); err != nil {
 		errors = append(errors, err)
 	}
+	errors = append(errors, validateDatabase(nil, obj)...)
 	if len(errors) == 0 {
 		checks, err := v.validateNotNewerThanNetEye(ctx, obj)
 		if err != nil {
@@ -67,15 +70,15 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 
 // ValidateUpdate validates NetEyeTenant resources on update. The name and the
 // namespace of a resource never change. The version follows the rules of the
-// NetEye resource, and a new display name, or a new address that the Gateway
-// asks for, must be unique. An update of a
-// tenant that is being deleted, such as the removal of its finalizer, is
-// always accepted.
+// NetEye resource, the database keeps its type and is never removed, and a
+// new display name, or a new address that the Gateway asks for, must be
+// unique. An update of a tenant that is being deleted, such as the removal of
+// its finalizer, is always accepted.
 func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *NetEyeTenant) (admission.Warnings, error) {
 	if !newObj.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
-	var errors field.ErrorList
+	errors := validateDatabase(oldObj, newObj)
 	if err := validateVersionOnUpdate(oldObj.Spec.Version, newObj.Spec.Version); err != nil {
 		errors = append(errors, err)
 	} else if oldObj.Spec.Version != newObj.Spec.Version {
@@ -100,6 +103,30 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 		errors = append(errors, checks...)
 	}
 	return nil, tenantInvalid(newObj, errors)
+}
+
+// validateDatabase enforces the rules of spec.database that span its fields:
+// the member of its type is set, the type never changes, and the database is
+// never removed, which would let it come back with another type. oldObj is nil
+// on create. These are not CEL rules because OLM refuses a CRD upgrade that
+// changes one; a later version of the API can move them to CEL.
+func validateDatabase(oldObj, newObj *NetEyeTenant) field.ErrorList {
+	path := field.NewPath("spec", "database")
+	database := newObj.Spec.Database
+	if database == nil {
+		if oldObj != nil && oldObj.Spec.Database != nil {
+			return field.ErrorList{field.Forbidden(path, "must not be removed once set")}
+		}
+		return nil
+	}
+	var errors field.ErrorList
+	if oldObj != nil && oldObj.Spec.Database != nil {
+		errors = append(errors, apivalidation.ValidateImmutableField(database.Type, oldObj.Spec.Database.Type, path.Child("type"))...)
+	}
+	if database.Type == TenantDatabaseExternal && database.External == nil {
+		errors = append(errors, field.Required(path.Child("external"), "required when type is External"))
+	}
+	return errors
 }
 
 // ValidateDelete allows NetEyeTenant deletion.

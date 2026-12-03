@@ -30,6 +30,12 @@ module opens RDP sessions to the Alyvix nodes through them, with the JSON
 authentication key of the tenant.
 _Avoid_: RDP gateway (the Gateway is the Gateway API resource)
 
+**Tenant database**:
+The PostgreSQL of a tenant, `spec.database`, shared by the services of the
+tenant that need one: each has a database and a role of its own on it. Its
+type says who runs it; today it is always `External`, run by someone else.
+_Avoid_: Database cluster (the tenant may not run it)
+
 ### Keycloak identity
 
 **Realm**:

@@ -131,3 +131,16 @@ func TestTheGatewayOfATenantTakesItsOwnFields(t *testing.T) {
 		t.Error("the annotations are not a copy")
 	}
 }
+
+func TestTenantExternalDatabaseEffectivePort(t *testing.T) {
+	var unset *TenantExternalDatabaseSpec
+	if got := unset.EffectivePort(); got != DefaultTenantExternalDatabasePort {
+		t.Errorf("nil spec port = %d, want %d", got, DefaultTenantExternalDatabasePort)
+	}
+	if got := (&TenantExternalDatabaseSpec{}).EffectivePort(); got != DefaultTenantExternalDatabasePort {
+		t.Errorf("unset port = %d, want %d", got, DefaultTenantExternalDatabasePort)
+	}
+	if got := (&TenantExternalDatabaseSpec{Port: 6432}).EffectivePort(); got != 6432 {
+		t.Errorf("set port = %d, want 6432", got)
+	}
+}
