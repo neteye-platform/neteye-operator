@@ -67,8 +67,8 @@ func EnsureGateway(ctx context.Context, client client.Client, namespace string, 
 // EnsureHTTPSGateway ensures a Gateway API Gateway with only the supplied
 // HTTPS listeners: no cleartext listener, so the Gateway does not open port 80.
 // An existing Gateway must already be controlled by owner.
-func EnsureHTTPSGateway(ctx context.Context, client client.Client, namespace string, name string, gatewayClassName string, listeners []GatewayListener, owner metav1.OwnerReference) error {
-	return ensureGateway(ctx, client, namespace, name, gatewayClassName, nil, nil, listeners, owner)
+func EnsureHTTPSGateway(ctx context.Context, client client.Client, namespace string, name string, gatewayClassName string, annotations map[string]string, listeners []GatewayListener, owner metav1.OwnerReference) error {
+	return ensureGateway(ctx, client, namespace, name, gatewayClassName, annotations, nil, listeners, owner)
 }
 
 func ensureGateway(ctx context.Context, client client.Client, namespace string, name string, gatewayClassName string, annotations map[string]string, desiredListeners []any, listeners []GatewayListener, owner metav1.OwnerReference) error {
@@ -184,9 +184,30 @@ func GatewayAddress(ctx context.Context, c client.Client, gateway GatewayRef) (s
 	return "", nil
 }
 
+// GatewayControlledBy reports whether the Gateway exists and owner controls
+// it. A cluster without the Gateway API has no Gateway.
+func GatewayControlledBy(ctx context.Context, c client.Client, gateway GatewayRef, owner metav1.OwnerReference) (bool, error) {
+	object := &unstructured.Unstructured{}
+	object.SetGroupVersionKind(gatewayGVK())
+	if err := c.Get(ctx, types.NamespacedName{Namespace: gateway.Namespace, Name: gateway.Name}, object); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return controlledBy(object, owner), nil
+}
+
 // DeleteOwnedGateways deletes every Gateway in namespace that owner controls.
 // A cluster without the Gateway API has nothing to delete.
 func DeleteOwnedGateways(ctx context.Context, c client.Client, namespace string, owner metav1.OwnerReference) error {
+	return DeleteOwnedGatewaysExcept(ctx, c, namespace, "", owner)
+}
+
+// DeleteOwnedGatewaysExcept deletes every Gateway in namespace that owner
+// controls, except the Gateway keep, such as the Gateways that owner created
+// before it got another name. An empty keep deletes them all.
+func DeleteOwnedGatewaysExcept(ctx context.Context, c client.Client, namespace, keep string, owner metav1.OwnerReference) error {
 	gateways := &unstructured.UnstructuredList{}
 	gateways.SetGroupVersionKind(gatewayGVK().GroupVersion().WithKind("GatewayList"))
 	if err := c.List(ctx, gateways, client.InNamespace(namespace)); err != nil {
@@ -197,7 +218,7 @@ func DeleteOwnedGateways(ctx context.Context, c client.Client, namespace string,
 	}
 	for i := range gateways.Items {
 		gateway := &gateways.Items[i]
-		if !controlledBy(gateway, owner) {
+		if !controlledBy(gateway, owner) || keep != "" && gateway.GetName() == keep {
 			continue
 		}
 		if err := c.Delete(ctx, gateway); err != nil && !apierrors.IsNotFound(err) {

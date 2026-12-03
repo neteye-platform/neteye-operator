@@ -51,9 +51,9 @@ func TestPinnedClassisServerImageAcceptsTheRenderedConfiguration(t *testing.T) {
 		t.Fatalf("%s=1 needs docker: %v", classisServerImageEnv, err)
 	}
 	// The image the operator pins, or the one that RELATED_IMAGE_CLASSIS_SERVER
-	// names, to try an image before it is pinned.
+	// of the current line names, to try an image before it is pinned.
 	image := currentImages(t).ClassisServerImage
-	if override := strings.TrimSpace(os.Getenv(neteye.RelatedImageClassisServerEnv)); override != "" {
+	if override := strings.TrimSpace(os.Getenv(neteye.RelatedImageEnv(neteye.RelatedImageClassisServerEnv, neteye.CurrentNetEyeVersion))); override != "" {
 		image = override
 	}
 	// Pulled once, so that no run below prints the progress of a pull.

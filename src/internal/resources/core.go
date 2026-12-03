@@ -45,23 +45,38 @@ func EnsureConfigMap(ctx context.Context, c client.Client, namespace, name strin
 
 // EnsureDeployment reconciles the workload spec and controller ownership.
 func EnsureDeployment(ctx context.Context, c client.Client, desired *appsv1.Deployment, owner metav1.OwnerReference) error {
+	_, err := EnsureDeploymentGeneration(ctx, c, desired, owner)
+	return err
+}
+
+// EnsureDeploymentGeneration is EnsureDeployment that also returns the
+// generation of the Deployment with the desired spec, as the API server has it
+// after the write. A cache that serves reads can show an earlier generation
+// for a while.
+func EnsureDeploymentGeneration(ctx context.Context, c client.Client, desired *appsv1.Deployment, owner metav1.OwnerReference) (int64, error) {
 	live := &appsv1.Deployment{}
 	key := client.ObjectKeyFromObject(desired)
 	if err := c.Get(ctx, key, live); apierrors.IsNotFound(err) {
 		desired.OwnerReferences = []metav1.OwnerReference{owner}
-		return c.Create(ctx, desired)
+		if err := c.Create(ctx, desired); err != nil {
+			return 0, err
+		}
+		return desired.Generation, nil
 	} else if err != nil {
-		return err
+		return 0, err
 	}
 	ownerChanged, err := setControllerOwnerReference(live, owner)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if reflect.DeepEqual(live.Spec, desired.Spec) && !ownerChanged {
-		return nil
+		return live.Generation, nil
 	}
 	live.Spec = desired.Spec
-	return c.Update(ctx, live)
+	if err := c.Update(ctx, live); err != nil {
+		return 0, err
+	}
+	return live.Generation, nil
 }
 
 // EnsureService reconciles mutable Service fields while preserving allocated cluster IPs.

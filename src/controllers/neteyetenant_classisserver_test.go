@@ -309,10 +309,10 @@ func TestClassisServerTakesItsDatabaseCredentialsFromDBConnection(t *testing.T) 
 }
 
 // The image of the server is the one of the NetEye version, and the
-// RELATED_IMAGE_CLASSIS_SERVER variable of the operator overrides it.
+// RELATED_IMAGE_CLASSIS_SERVER variable of its line overrides it.
 func TestClassisServerImageFollowsTheNetEyeVersion(t *testing.T) {
 	for _, override := range []string{"", "registry.example/classis-server:dev"} {
-		t.Setenv(neteye.RelatedImageClassisServerEnv, override)
+		t.Setenv(neteye.RelatedImageEnv(neteye.RelatedImageClassisServerEnv, neteye.CurrentNetEyeVersion), override)
 		tenant := classisServerTenant()
 		objects := append([]client.Object{plainNamespace(testTenant), tenant, netEyeResource()}, externalSecrets()...)
 		r, c := newTenantReconciler(t, objects...)

@@ -448,7 +448,9 @@ type NetEyeGatewaySpec struct {
 	ClassName string `json:"className,omitempty"`
 
 	// Annotations are written to spec.infrastructure.annotations on the Gateway.
-	// Use this for implementation-specific settings such as Cilium LB IPAM.
+	// Use this for implementation-specific settings such as Cilium LB IPAM. The
+	// webhook refuses an address in lbipam.cilium.io/ips that the annotations
+	// of the Gateway of a tenant already ask for.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:example={"lbipam.cilium.io/ips":"192.0.2.10"}
 	Annotations map[string]string `json:"annotations,omitempty"`
@@ -460,31 +462,41 @@ func (s *NetEyeGatewaySpec) EffectiveManaged() bool {
 	return s == nil || s.Managed == nil || *s.Managed
 }
 
-// netEyeVersionMap maps a NetEye version string to its component image set.
-// Add new entries here when a NetEye release ships a new Keycloak (or other)
-// image version.
+// netEyeVersionMap maps each supported NetEye line to the operand images it
+// runs. A line's images change only on that line: a bump of the previous line
+// must also reach its release branch, since users upgrade from there.
 var netEyeVersionMap = map[string]NetEyeComponents{
-	PreviousNetEyeVersion: {KeycloakImage: "ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9", OTelCollectorImage: "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea", EDOTGatewayImage: "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1", GuacamoleImage: "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40", GuacdImage: "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f"},
-	CurrentNetEyeVersion:  {KeycloakImage: "ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9", OTelCollectorImage: "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea", EDOTGatewayImage: "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1", ClassisServerImage: "ghcr.io/neteye-platform/classis-server:0.2.0@sha256:d1ffdcb674f5ec6e8c6f9300c47e9b1cd12fa8b8114135c0dd8f1e25d041ddf4", RustFSImage: "docker.io/rustfs/rustfs:1.0.6@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a", GuacamoleImage: "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40", GuacdImage: "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f", S3ClientImage: "docker.io/amazon/aws-cli:2.41.0@sha256:c5d442efed03350a3c3d7a42b23f42a8e7b76acf5dbb4b021f2641bcd36680ea"},
+	"4.51": {
+		KeycloakImage:      "ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9",
+		OTelCollectorImage: "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea",
+		EDOTGatewayImage:   "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1",
+		GuacamoleImage:     "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
+		GuacdImage:         "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
+	},
+	// The current NetEye line: Renovate updates only the images below.
+	"4.52": {
+		KeycloakImage:      "ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9",
+		OTelCollectorImage: "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea",
+		EDOTGatewayImage:   "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1",
+		GuacamoleImage:     "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
+		GuacdImage:         "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
+		ClassisServerImage: "ghcr.io/neteye-platform/classis-server:0.2.0@sha256:d1ffdcb674f5ec6e8c6f9300c47e9b1cd12fa8b8114135c0dd8f1e25d041ddf4",
+		RustFSImage:        "docker.io/rustfs/rustfs:1.0.6@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a",
+		S3ClientImage:      "docker.io/amazon/aws-cli:2.41.0@sha256:c5d442efed03350a3c3d7a42b23f42a8e7b76acf5dbb4b021f2641bcd36680ea",
+	},
 }
 
 const (
-	// RelatedImageKeycloakEnv overrides the Keycloak image packaged with the operator.
-	RelatedImageKeycloakEnv = "RELATED_IMAGE_KEYCLOAK"
-	// RelatedImageOTelCollectorEnv overrides the OpenTelemetry Collector image packaged with the operator.
+	// The RelatedImage*Env prefixes name the variables that override an operand
+	// image of one NetEye line; RelatedImageEnv adds the line.
+	RelatedImageKeycloakEnv      = "RELATED_IMAGE_KEYCLOAK"
 	RelatedImageOTelCollectorEnv = "RELATED_IMAGE_OTEL_COLLECTOR"
-	// RelatedImageEDOTGatewayEnv overrides the EDOT Gateway image packaged with the operator.
-	RelatedImageEDOTGatewayEnv = "RELATED_IMAGE_EDOT_GATEWAY"
-	// RelatedImageGuacamoleEnv overrides the Apache Guacamole image packaged with the operator.
-	RelatedImageGuacamoleEnv = "RELATED_IMAGE_GUACAMOLE"
-	// RelatedImageGuacdEnv overrides the Apache Guacamole proxy daemon image packaged with the operator.
-	RelatedImageGuacdEnv = "RELATED_IMAGE_GUACD"
-	// RelatedImageClassisServerEnv overrides the Classis Server image packaged with the operator.
+	RelatedImageEDOTGatewayEnv   = "RELATED_IMAGE_EDOT_GATEWAY"
+	RelatedImageGuacamoleEnv     = "RELATED_IMAGE_GUACAMOLE"
+	RelatedImageGuacdEnv         = "RELATED_IMAGE_GUACD"
 	RelatedImageClassisServerEnv = "RELATED_IMAGE_CLASSIS_SERVER"
-	// RelatedImageRustFSEnv overrides the rustfs image packaged with the operator.
-	RelatedImageRustFSEnv = "RELATED_IMAGE_RUSTFS"
-	// RelatedImageS3ClientEnv overrides the S3 client image packaged with the operator.
-	RelatedImageS3ClientEnv = "RELATED_IMAGE_S3_CLIENT"
+	RelatedImageRustFSEnv        = "RELATED_IMAGE_RUSTFS"
+	RelatedImageS3ClientEnv      = "RELATED_IMAGE_S3_CLIENT"
 	// DefaultCABundleConfigMapName and DefaultCABundleKey select the optional
 	// CA bundle when spec.caBundle is unset.
 	DefaultCABundleConfigMapName = "neteye-ca-bundle"
@@ -494,6 +506,28 @@ const (
 	PreviousNetEyeVersion = "4.51"
 )
 
+// operandImages lists the images of NetEyeComponents with the names the
+// bundle advertises them under.
+var operandImages = []struct {
+	name, env string
+	image     func(*NetEyeComponents) *string
+}{
+	{"neteye-keycloak", RelatedImageKeycloakEnv, func(c *NetEyeComponents) *string { return &c.KeycloakImage }},
+	{"neteye-otel-collector", RelatedImageOTelCollectorEnv, func(c *NetEyeComponents) *string { return &c.OTelCollectorImage }},
+	{"neteye-edot-gateway", RelatedImageEDOTGatewayEnv, func(c *NetEyeComponents) *string { return &c.EDOTGatewayImage }},
+	{"neteye-guacamole", RelatedImageGuacamoleEnv, func(c *NetEyeComponents) *string { return &c.GuacamoleImage }},
+	{"neteye-guacd", RelatedImageGuacdEnv, func(c *NetEyeComponents) *string { return &c.GuacdImage }},
+	{"neteye-classis-server", RelatedImageClassisServerEnv, func(c *NetEyeComponents) *string { return &c.ClassisServerImage }},
+	{"neteye-rustfs", RelatedImageRustFSEnv, func(c *NetEyeComponents) *string { return &c.RustFSImage }},
+	{"neteye-s3-client", RelatedImageS3ClientEnv, func(c *NetEyeComponents) *string { return &c.S3ClientImage }},
+}
+
+// RelatedImageEnv names the variable that overrides one operand image of a
+// NetEye line, e.g. RELATED_IMAGE_KEYCLOAK_4_52.
+func RelatedImageEnv(prefix, version string) string {
+	return prefix + "_" + strings.ReplaceAll(version, ".", "_")
+}
+
 // ComponentsForVersion returns the component image set for the given NetEye
 // version. If the version is not found in the map the second return value is
 // false.
@@ -502,31 +536,42 @@ func ComponentsForVersion(version string) (NetEyeComponents, bool) {
 	if !ok {
 		return NetEyeComponents{}, false
 	}
-	if image := strings.TrimSpace(os.Getenv(RelatedImageKeycloakEnv)); image != "" {
-		c.KeycloakImage = image
-	}
-	if image := strings.TrimSpace(os.Getenv(RelatedImageOTelCollectorEnv)); image != "" {
-		c.OTelCollectorImage = image
-	}
-	if image := strings.TrimSpace(os.Getenv(RelatedImageEDOTGatewayEnv)); image != "" {
-		c.EDOTGatewayImage = image
-	}
-	if image := strings.TrimSpace(os.Getenv(RelatedImageGuacamoleEnv)); image != "" {
-		c.GuacamoleImage = image
-	}
-	if image := strings.TrimSpace(os.Getenv(RelatedImageGuacdEnv)); image != "" {
-		c.GuacdImage = image
-	}
-	if image := strings.TrimSpace(os.Getenv(RelatedImageClassisServerEnv)); image != "" {
-		c.ClassisServerImage = image
-	}
-	if image := strings.TrimSpace(os.Getenv(RelatedImageRustFSEnv)); image != "" {
-		c.RustFSImage = image
-	}
-	if image := strings.TrimSpace(os.Getenv(RelatedImageS3ClientEnv)); image != "" {
-		c.S3ClientImage = image
+	for _, operand := range operandImages {
+		if image := strings.TrimSpace(os.Getenv(RelatedImageEnv(operand.env, version))); image != "" {
+			*operand.image(&c) = image
+		}
 	}
 	return c, ok
+}
+
+// RelatedImage is an operand image of one NetEye line as the bundle
+// advertises it: in relatedImages and in the manager environment.
+// +kubebuilder:object:generate=false
+type RelatedImage struct {
+	Name    string
+	EnvName string
+	Image   string
+}
+
+// RelatedImages returns the operand images of every supported NetEye line,
+// ordered by line. A line that does not run an operand, such as a line before
+// the Classis Server, has no image for it and advertises none.
+func RelatedImages() []RelatedImage {
+	var images []RelatedImage
+	for _, version := range SupportedVersions() {
+		c := netEyeVersionMap[version]
+		for _, operand := range operandImages {
+			if *operand.image(&c) == "" {
+				continue
+			}
+			images = append(images, RelatedImage{
+				Name:    operand.name + "-" + strings.ReplaceAll(version, ".", "-"),
+				EnvName: RelatedImageEnv(operand.env, version),
+				Image:   *operand.image(&c),
+			})
+		}
+	}
+	return images
 }
 
 // SupportedVersions returns the NetEye versions supported by this operator.

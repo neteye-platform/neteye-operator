@@ -1,18 +1,23 @@
 name: Release
 run-name: >-
-  NetEye operator release ${{ github.event.client_payload.neteye_version || inputs.neteye-version || 'manual' }}
+  NetEye operator release ${{ github.event.client_payload.neteye_version ||
+  (inputs.release-branch != 'main' && inputs.release-branch) || inputs.neteye-version || 'manual' }}
   ${{ github.event.client_payload.source_pipeline_run || github.run_id }}
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "New SemVer version to release, e.g. 0.2.0. Leave empty to auto-derive from merged PR labels since the last release."
+        description: "New SemVer version to release, e.g. 0.2.0. Leave empty to auto-derive from merged PR labels since the last release (a patch bump from a release branch)."
         required: false
       neteye-version:
-        description: "NetEye release line for the catalog channel, e.g. 4.50. Defaults to the latest API version."
+        description: "NetEye release line for the catalog channel, e.g. 4.50. Defaults to the latest API version. Ignored for a release branch."
         required: false
         default: latest
+      release-branch:
+        description: "Branch to release from: main, or release/X.Y for a bugfix release of an older line. A bugfix release joins the channels whose head is on X.Y, and the head of the next NetEye line skips it."
+        required: false
+        default: main
   repository_dispatch:
     types: [neteye-release]
   # fired by PAC's own GitHub Check Run for the "neteye-operator-e2e" PipelineRun; no
@@ -38,25 +43,60 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      backport: ${{ steps.branch.outputs.backport }}
       baseline-tag: ${{ steps.baseline.outputs.tag }}
+      branch: ${{ steps.branch.outputs.name }}
       release: ${{ steps.commit.outputs.tested == 'true' && steps.releasable.outputs.release || 'false' }}
       sha: ${{ steps.commit.outputs.sha }}
     steps:
+      # A release branch publishes a bugfix release of its line: its version
+      # comes from its own tags and it never changes the default channel.
+      - name: Resolve release branch
+        id: branch
+        env:
+          RELEASE_BRANCH: ${{ inputs.release-branch || 'main' }}
+          VERSION_INPUT: ${{ inputs.version || '' }}
+          NETEYE_VERSION_INPUT: ${{ inputs.neteye-version || 'latest' }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_BRANCH" == main ]]; then
+            echo "backport=false" >> "$GITHUB_OUTPUT"
+            echo 'tag-pattern=^v[0-9]+\.[0-9]+\.[0-9]+$' >> "$GITHUB_OUTPUT"
+          elif [[ "$RELEASE_BRANCH" =~ ^release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            line="${BASH_REMATCH[1]}\.${BASH_REMATCH[2]}"
+            if [[ -n "$VERSION_INPUT" && ! "$VERSION_INPUT" =~ ^${line}\.(0|[1-9][0-9]*)$ ]]; then
+              echo "error: $RELEASE_BRANCH can only release ${RELEASE_BRANCH#release/}.x versions, not $VERSION_INPUT" >&2
+              exit 1
+            fi
+            if [[ "$NETEYE_VERSION_INPUT" != latest ]]; then
+              echo "error: a release branch joins the channels of its line; leave neteye-version as latest" >&2
+              exit 1
+            fi
+            echo "backport=true" >> "$GITHUB_OUTPUT"
+            echo "tag-pattern=^v${line}\.[0-9]+$" >> "$GITHUB_OUTPUT"
+          else
+            echo "error: release-branch must be main or release/X.Y, not $RELEASE_BRANCH" >&2
+            exit 1
+          fi
+          echo "name=$RELEASE_BRANCH" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ steps.branch.outputs.name }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Capture previous stable release tag
         id: baseline
+        env:
+          TAG_PATTERN: ${{ steps.branch.outputs.tag-pattern }}
         run: |
           last_tag="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname \
-            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | grep -E "$TAG_PATTERN" \
             | head -n1)"
           if [[ -z "$last_tag" ]]; then
-            echo "error: no previous stable release tag found" >&2
+            echo "error: no previous stable release tag matches $TAG_PATTERN" >&2
             exit 1
           fi
           echo "tag=$last_tag" >> "$GITHUB_OUTPUT"
@@ -72,7 +112,12 @@ jobs:
           head="$(git rev-parse HEAD)"
           echo "sha=$head" >> "$GITHUB_OUTPUT"
           if [[ "$GITHUB_EVENT_NAME" == check_run && "$TESTED_SHA" != "$head" ]]; then
-            echo "::warning::E2E passed for $TESTED_SHA but main is at $head; skipping release."
+            # the nightly E2E of a release branch reports on that branch
+            if git merge-base --is-ancestor "$TESTED_SHA" "$head" 2>/dev/null; then
+              echo "::warning::E2E passed for $TESTED_SHA but main is at $head; skipping release."
+            else
+              echo "E2E passed for $TESTED_SHA, which is not on main; nothing to release."
+            fi
             echo "tested=false" >> "$GITHUB_OUTPUT"
           else
             echo "tested=true" >> "$GITHUB_OUTPUT"
@@ -119,7 +164,7 @@ jobs:
     steps:
       - name: Create write token
         id: release-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.NETEYE_APP_ID }}
           private-key: ${{ secrets.NETEYE_APP_PRIVATE_KEY }}
@@ -130,7 +175,7 @@ jobs:
           permission-checks: read
 
       # pinned to the commit vetted by plan; the bump commit is created with it
-      # as expectedHeadOid, so a concurrent push to main fails the release
+      # as expectedHeadOid, so a concurrent push to the branch fails the release
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -232,17 +277,21 @@ jobs:
       # last stable release tag: "feature" -> minor, everything else
       # (bugfix/dependencies/major/unlabeled) -> patch, except "feature"
       # which bumps minor. Major bumps are treated as minor for now instead
-      # of requiring a human release.
+      # of requiring a human release. A release branch only takes bugfixes,
+      # so it always bumps patch from the last tag of its line.
       - name: Determine version
         id: version
         if: ${{ steps.input.outputs.version == '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           BASELINE_TAG: ${{ needs.plan.outputs.baseline-tag }}
+          BACKPORT: ${{ needs.plan.outputs.backport }}
           EVENT_ACTION: ${{ github.event.action }}
         run: |
           IFS='.' read -r major minor patch <<<"${BASELINE_TAG#v}"
-          if [[ "$GITHUB_EVENT_NAME" == repository_dispatch && "$EVENT_ACTION" == neteye-release ]]; then
+          if [[ "$BACKPORT" == true ]]; then
+            bump="patch"
+          elif [[ "$GITHUB_EVENT_NAME" == repository_dispatch && "$EVENT_ACTION" == neteye-release ]]; then
             bump="minor"
           else
             since="$(git log -1 --format=%aI "$BASELINE_TAG")"
@@ -265,6 +314,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
           REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
           VERSION: ${{ steps.input.outputs.version != '' && steps.input.outputs.version || steps.version.outputs.version }}
         run: |
           set -euo pipefail
@@ -275,7 +325,7 @@ jobs:
             exit 1
           fi
 
-          # main requires verified signatures; a plain `git commit` on the
+          # the branch requires verified signatures; a plain `git commit` on the
           # runner is unsigned, so create the commit through the GraphQL API
           # instead, where GitHub signs it on the App's behalf
           tmp="$(mktemp -d)"
@@ -290,6 +340,7 @@ jobs:
           commit_sha="$(
             jq -n \
               --arg repo "$REPOSITORY" \
+              --arg branch "$BRANCH" \
               --arg head "$(git rev-parse HEAD)" \
               --arg headline "chore: bump version to $VERSION" \
               --slurpfile additions "$tmp/additions.json" \
@@ -297,7 +348,7 @@ jobs:
               '{
                 query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
                 variables: {input: {
-                  branch: {repositoryNameWithOwner: $repo, branchName: "main"},
+                  branch: {repositoryNameWithOwner: $repo, branchName: $branch},
                   message: {headline: $headline},
                   expectedHeadOid: $head,
                   fileChanges: {additions: $additions[0], deletions: $deletions[0]}
@@ -330,8 +381,18 @@ jobs:
             -f ref="refs/tags/v$VERSION" \
             -f sha="$tag_sha"
 
+      # Nothing is published for a tag outside main or its own release branch.
+      - name: Check release source
+        env:
+          VERSION: ${{ steps.input.outputs.version != '' && steps.input.outputs.version || steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/tags/v$VERSION:refs/tags/v$VERSION"
+          ./hack/check-release-source.sh --tag "v$VERSION"
+
       - name: Resolve NetEye version
         id: neteye-version
+        if: ${{ needs.plan.outputs.backport != 'true' }}
         env:
           NETEYE_VERSION_INPUT: ${{ inputs.neteye-version || github.event.client_payload.neteye_version || 'latest' }}
         run: |
@@ -392,7 +453,7 @@ jobs:
 
       - name: Create catalog read token
         id: catalog-read-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.NETEYE_APP_ID }}
           private-key: ${{ secrets.NETEYE_APP_PRIVATE_KEY }}
@@ -409,18 +470,43 @@ jobs:
           ref: main
           persist-credentials: false
 
+      # Every line shares the catalog, so a release branch updates it with the
+      # catalog tooling of main rather than the older copy on the branch.
+      - name: Checkout catalog tooling
+        if: ${{ needs.plan.outputs.backport == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tooling
+          ref: main
+          sparse-checkout: hack
+          persist-credentials: false
+
+      # A release branch adds the bugfix release to the channels whose head is
+      # on its line, and the head of the next NetEye line skips it.
       - name: Add release to catalog
         env:
+          BACKPORT: ${{ needs.plan.outputs.backport }}
           BUNDLE_DIGEST: ${{ steps.bundle-image.outputs.digest }}
           VERSION: ${{ steps.input.outputs.version != '' && steps.input.outputs.version || steps.version.outputs.version }}
           NETEYE_VERSION: ${{ steps.neteye-version.outputs.version }}
         run: |
-          python3 -m pip install --disable-pip-version-check -r hack/requirements.txt
-          ./hack/update_catalog.py \
-            --catalog ./catalog/catalog \
-            --version "$VERSION" \
-            --neteye-version "$NETEYE_VERSION" \
-            --bundle-image "ghcr.io/neteye-platform/neteye-operator-bundle@$BUNDLE_DIGEST"
+          set -euo pipefail
+          bundle_image="ghcr.io/neteye-platform/neteye-operator-bundle@$BUNDLE_DIGEST"
+          if [[ "$BACKPORT" == true ]]; then
+            python3 -m pip install --disable-pip-version-check -r tooling/hack/requirements.txt
+            ./tooling/hack/update_catalog.py \
+              --catalog ./catalog/catalog \
+              --version "$VERSION" \
+              --backport \
+              --bundle-image "$bundle_image"
+          else
+            python3 -m pip install --disable-pip-version-check -r hack/requirements.txt
+            ./hack/update_catalog.py \
+              --catalog ./catalog/catalog \
+              --version "$VERSION" \
+              --neteye-version "$NETEYE_VERSION" \
+              --bundle-image "$bundle_image"
+          fi
 
       - name: Check catalog changes
         id: catalog-changes
@@ -452,7 +538,7 @@ jobs:
       - name: Create catalog write token
         if: ${{ steps.catalog-changes.outputs.changed == 'true' }}
         id: catalog-write-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.NETEYE_APP_ID }}
           private-key: ${{ secrets.NETEYE_APP_PRIVATE_KEY }}
@@ -486,7 +572,9 @@ jobs:
             steps.input.outputs.version != '' && steps.input.outputs.version || steps.version.outputs.version }}.
 
             Bundle: `ghcr.io/neteye-platform/neteye-operator-bundle@${{ steps.bundle-image.outputs.digest }}`
-            Channel: `${{ steps.neteye-version.outputs.version }}-stable`
+            ${{ needs.plan.outputs.backport == 'true' &&
+            format('Bugfix release from `{0}`: it joins the channels whose head is on its line, and the head of the next NetEye line skips it.', needs.plan.outputs.branch) ||
+            format('Channel: `{0}-stable`', steps.neteye-version.outputs.version) }}
 
       - name: Wait for status checks and merge the catalog pull request
         if: ${{ steps.catalog-changes.outputs.changed == 'true' }}
@@ -528,9 +616,12 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           VERSION: ${{ steps.input.outputs.version != '' && steps.input.outputs.version || steps.version.outputs.version }}
           BASELINE_TAG: ${{ needs.plan.outputs.baseline-tag }}
+          # a bugfix of an older line must not become the latest release
+          LATEST: ${{ needs.plan.outputs.backport != 'true' }}
         run: |
           gh release create "v$VERSION" --repo "$REPOSITORY" \
             --verify-tag \
             --title "v$VERSION" \
             --generate-notes \
-            --notes-start-tag "$BASELINE_TAG"
+            --notes-start-tag "$BASELINE_TAG" \
+            --latest="$LATEST"

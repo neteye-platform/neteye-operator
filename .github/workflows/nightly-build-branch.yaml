@@ -1,0 +1,406 @@
+name: Nightly Build of a Branch
+
+# Called by nightly-build.yaml for each branch that gets a nightly. Only the
+# build checks out that branch: these jobs and the catalog tooling are always
+# the ones of main.
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: "Branch to build: main or release/X.Y"
+        required: true
+        type: string
+      neteye-version:
+        description: "NetEye release line of the branch, or latest for the newest one"
+        required: true
+        type: string
+    secrets:
+      NETEYE_APP_PRIVATE_KEY:
+        required: true
+      PAC_CONTROLLER_URL:
+        required: true
+      PAC_INCOMING_SECRET:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  compute-candidate-tag:
+    name: Compute nightly candidate tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      has-new-commit: ${{ steps.check.outputs.has-new-commit }}
+      sha: ${{ steps.check.outputs.sha }}
+      tag: ${{ steps.check.outputs.tag }}
+      version-tag: ${{ steps.check.outputs.version-tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # This tag is only used to run the install/update/upgrade e2e
+      # pipelines against; it carries no version meaning. The actual version
+      # bump (from merged PR labels) is only computed by the "Release"
+      # workflow, triggered afterwards once the e2e pipelines pass.
+      #
+      # "new commit" means no nightly bundle has been published for HEAD yet.
+      # Every later job builds this exact commit, even if the branch moves.
+      - name: Check for new commits since the last nightly build
+        id: check
+        env:
+          BRANCH: ${{ inputs.branch }}
+          BUNDLE_REPOSITORY: ghcr.io/${{ github.repository_owner }}/neteye-operator-bundle
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          head_short="$(git rev-parse --short=12 HEAD)"
+          echo "tag=nightly-$head_short" >> "$GITHUB_OUTPUT"
+          version="$(sed -n 's/^VERSION ?= //p' src/Makefile)"
+          echo "version-tag=$version-nightly-$head_short" >> "$GITHUB_OUTPUT"
+
+          # A tag on HEAD means this commit was already released, so there is
+          # nothing new to test. Tags are available thanks to fetch-depth: 0.
+          release_tags="$(git tag --points-at HEAD)"
+          if [[ -n "$release_tags" ]]; then
+            echo "HEAD ($head_short) is already released (tagged: ${release_tags//$'\n'/, }); skipping nightly build."
+            echo "has-new-commit=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if docker buildx imagetools inspect "$BUNDLE_REPOSITORY:$version-nightly-$head_short" >/dev/null 2>&1; then
+            echo "No new commits on $BRANCH since last nightly build ($head_short)."
+            echo "has-new-commit=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has-new-commit=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-operator:
+    name: Build nightly operator image
+    needs: compute-candidate-tag
+    if: ${{ needs.compute-candidate-tag.outputs.has-new-commit == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.compute-candidate-tag.outputs.sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish operator image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src
+          file: src/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/neteye-operator:${{ needs.compute-candidate-tag.outputs.version-tag }}
+          build-args: VERSION=${{ needs.compute-candidate-tag.outputs.version-tag }}
+          provenance: mode=max
+          sbom: true
+
+  build-bundle:
+    name: Build nightly bundle image
+    # Depends on build-operator so a published nightly bundle never references
+    # an operator image that does not exist yet.
+    needs: [compute-candidate-tag, build-operator]
+    if: ${{ needs.compute-candidate-tag.outputs.has-new-commit == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.compute-candidate-tag.outputs.sha }}
+          persist-credentials: false
+
+      # Caches are not restored here: this job publishes the bundle image, and a
+      # poisoned cache would reach the published artifact. The bundle tooling is
+      # installed from scratch instead.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go.mod
+          cache: false
+
+      # Dockerfile.bundle only copies the committed manifests, which pin the
+      # released operator image. Without this the nightly bundle advertises a
+      # new version while deploying the last release.
+      - name: Render the bundle against the nightly operator image
+        env:
+          VERSION_TAG: ${{ needs.compute-candidate-tag.outputs.version-tag }}
+        run: make bundle VERSION="$VERSION_TAG"
+
+      - name: Verify the rendered bundle references the nightly operator image
+        env:
+          OPERATOR_IMAGE: ghcr.io/${{ github.repository_owner }}/neteye-operator:${{ needs.compute-candidate-tag.outputs.version-tag }}
+        run: |
+          set -euo pipefail
+          csv=(src/bundle/manifests/*.clusterserviceversion.yaml)
+          if [[ ${#csv[@]} -ne 1 ]]; then
+            echo "::error::expected exactly one ClusterServiceVersion, found ${#csv[@]}"
+            printf '  %s\n' "${csv[@]}"
+            exit 1
+          fi
+          if ! grep -qF "image: $OPERATOR_IMAGE" "${csv[0]}"; then
+            echo "::error::${csv[0]} does not reference $OPERATOR_IMAGE"
+            grep -n "image: ghcr.io" "${csv[0]}" || true
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish bundle image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src
+          file: src/Dockerfile.bundle
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/neteye-operator-bundle:${{ needs.compute-candidate-tag.outputs.version-tag }}
+          build-args: |
+            VERSION=${{ needs.compute-candidate-tag.outputs.version-tag }}
+            PACKAGE_NAME=neteye-operator
+          provenance: mode=max
+          sbom: true
+
+  update-nightly-catalog:
+    name: Update nightly catalog channel
+    needs: [compute-candidate-tag, build-operator, build-bundle]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Every nightly appends to the same bundles file of the catalog, so the
+    # branches update it one at a time to keep their pull requests mergeable.
+    concurrency:
+      group: ${{ github.workflow }}-catalog
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Create catalog read token
+        id: catalog-read-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.NETEYE_APP_ID }}
+          private-key: ${{ secrets.NETEYE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: neteye-catalog
+          permission-contents: read
+
+      # The catalog tooling of main, whichever branch was built.
+      - name: Checkout operator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: operator
+          persist-credentials: false
+
+      - name: Checkout catalog
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: neteye-platform/neteye-catalog
+          token: ${{ steps.catalog-read-token.outputs.token }}
+          path: catalog
+          ref: main
+          persist-credentials: false
+
+      # Resolved once so the catalog update and the e2e trigger use the same channel.
+      - name: Resolve nightly channel
+        id: nightly-channel
+        env:
+          NETEYE_VERSION_INPUT: ${{ inputs.neteye-version }}
+        run: |
+          set -euo pipefail
+          neteye_version="$NETEYE_VERSION_INPUT"
+          if [[ "$neteye_version" == latest ]]; then
+            neteye_version="$(curl --fail-with-body -sS --max-time 10 \
+              -A 'neteye-operator-update-catalog' \
+              'https://api.neteye.cloud/v2/config/version/latest' \
+              | jq -er '.version | sub("-sr[0-9]+$"; "")')"
+          fi
+          if [[ ! "$neteye_version" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            echo "error: unexpected NetEye version: $neteye_version" >&2
+            exit 1
+          fi
+          echo "neteye-version=$neteye_version" >> "$GITHUB_OUTPUT"
+          echo "channel=${neteye_version}-nightly" >> "$GITHUB_OUTPUT"
+
+      - name: Update nightly channel
+        env:
+          NETEYE_VERSION: ${{ steps.nightly-channel.outputs.neteye-version }}
+          VERSION_TAG: ${{ needs.compute-candidate-tag.outputs.version-tag }}
+        run: |
+          ./operator/hack/update_catalog.py \
+            --catalog ./catalog/catalog \
+            --nightly \
+            --neteye-version "$NETEYE_VERSION" \
+            --bundle-image "ghcr.io/neteye-platform/neteye-operator-bundle:$VERSION_TAG"
+
+      - name: Check catalog changes
+        id: changes
+        working-directory: catalog
+        run: |
+          mapfile -t changed_files < <(
+            git status --porcelain=v1 --untracked-files=all | cut -c4-
+          )
+          if [[ ${#changed_files[@]} -eq 0 ]]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for changed_file in "${changed_files[@]}"; do
+            if [[ $changed_file != catalog/* ]]; then
+              echo "error: catalog update modified unexpected files" >&2
+              printf '  %s\n' "${changed_files[@]}" >&2
+              exit 1
+            fi
+          done
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Validate catalog
+        if: ${{ steps.changes.outputs.changed == 'true' }}
+        run: |
+          docker run --rm \
+            -v "$PWD/catalog/catalog:/configs:ro" \
+            "quay.io/operator-framework/opm:v1.73.0@sha256:e5a6220603fb4504d58c6e3e488386b817e3695c906a62ee0370b5faedc3799a" \
+            validate /configs
+
+      - name: Create catalog write token
+        if: ${{ steps.changes.outputs.changed == 'true' }}
+        id: catalog-write-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.NETEYE_APP_ID }}
+          private-key: ${{ secrets.NETEYE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: neteye-catalog
+          permission-contents: write
+          permission-pull-requests: write
+          permission-checks: read
+
+      - name: Create catalog pull request
+        id: catalog-pr
+        if: ${{ steps.changes.outputs.changed == 'true' }}
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ steps.catalog-write-token.outputs.token }}
+          path: catalog
+          add-paths: catalog
+          sign-commits: true
+          commit-message: "chore: nightly ${{ needs.compute-candidate-tag.outputs.tag }}"
+          branch: nightly/neteye-operator-${{ needs.compute-candidate-tag.outputs.tag }}
+          base: main
+          title: "chore: nightly ${{ needs.compute-candidate-tag.outputs.tag }}"
+          body: |
+            Automated nightly catalog update for neteye-operator ${{ needs.compute-candidate-tag.outputs.tag }}.
+
+            Bundle: `ghcr.io/neteye-platform/neteye-operator-bundle:${{ needs.compute-candidate-tag.outputs.version-tag }}`
+
+      - name: Wait for status checks and merge the catalog pull request
+        if: ${{ steps.changes.outputs.changed == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.catalog-write-token.outputs.token }}
+          PR_NUMBER: ${{ steps.catalog-pr.outputs.pull-request-number }}
+        run: |
+          pr_number="$PR_NUMBER"
+          repo="neteye-platform/neteye-catalog"
+
+          # Checks are registered asynchronously after PR creation, and the
+          # Actions queue has taken up to ~3 minutes to do it, so allow a
+          # generous deadline rather than a fixed 10 attempts.
+          #
+          # Wait for the *required* contexts specifically. Breaking as soon as
+          # any check exists can hand the pull request to --watch before the
+          # required workflows have registered; --watch would then see only
+          # green third-party checks and --admin would merge it untested.
+          deadline=$((SECONDS + 900))
+          until [[ "$(gh pr checks "$pr_number" --repo "$repo" --required --json name --jq 'length' 2>/dev/null || echo 0)" -gt 0 ]]; do
+            if ((SECONDS >= deadline)); then
+              echo "::error::no required checks reported for PR #$pr_number within 15 minutes"
+              gh pr checks "$pr_number" --repo "$repo" >&2 || true
+              exit 1
+            fi
+            echo "No required checks reported yet for PR #$pr_number (${SECONDS}s elapsed); retrying in 15s..."
+            sleep 15
+          done
+
+          gh pr checks "$pr_number" --repo "$repo" --required --watch --interval 30 --fail-fast
+          # --admin bypasses the base branch protection merge restriction; the
+          # automation is a configured bypass actor, checks above already gate the merge.
+          gh pr merge "$pr_number" --repo "$repo" --squash --delete-branch --admin
+
+      - name: Report existing nightly build
+        if: ${{ steps.changes.outputs.changed == 'false' }}
+        env:
+          NIGHTLY_TAG: ${{ needs.compute-candidate-tag.outputs.tag }}
+        run: echo "Catalog already up to date for $NIGHTLY_TAG."
+
+      - name: Trigger e2e pipeline
+        env:
+          PAC_CONTROLLER_URL: ${{ secrets.PAC_CONTROLLER_URL }}
+          PAC_SECRET: ${{ secrets.PAC_INCOMING_SECRET }}
+          OPERATOR_CHANNEL: ${{ steps.nightly-channel.outputs.channel }}
+          VERSION_TAG: ${{ needs.compute-candidate-tag.outputs.version-tag }}
+          BRANCH: ${{ inputs.branch }}
+          # the e2e pipelines take "latest" or a release line, e.g. 4.51
+          NETEYE_VERSION: ${{ inputs.neteye-version }}
+        run: |
+          set -euo pipefail
+
+          # PAC runs the e2e PipelineRun of the built branch and reports its
+          # check on the branch head, which only releases when it is main.
+          response="$(curl --fail-with-body -sS -X POST "$PAC_CONTROLLER_URL/incoming" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -n \
+              --arg version "$VERSION_TAG" \
+              --arg channel "$OPERATOR_CHANNEL" \
+              --arg branch "$BRANCH" \
+              --arg neteye_version "$NETEYE_VERSION" \
+              --arg secret "$PAC_SECRET" \
+              '{repository:"neteye-operator",
+                branch:$branch, pipelinerun:"neteye-operator-e2e", secret:$secret,
+                params:{"operator-nightly-version":$version,
+                  "operator-nightly-channel":$channel,
+                  "neteye-version":$neteye_version}}')")"
+          printf '%s\n' "$response"
+          if jq -e '(.message // "") | test("error"; "i")' >/dev/null <<<"$response"; then
+            echo "PAC reported an error while processing the incoming webhook" >&2
+            exit 1
+          fi

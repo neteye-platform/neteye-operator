@@ -37,9 +37,11 @@ func SetupNetEyeTenantWebhookWithManager(mgr ctrl.Manager) error {
 
 // NetEyeTenantValidator validates the NetEyeTenant rules that the CRD schema
 // cannot express: the version transitions, the namespace of a tenant, a
-// display name that is unique among tenants, the rules of spec.database, and
-// the database and the object store of the Classis Server, which depend on
-// several fields of the spec. The CRD validates everything that depends on one
+// display name that is unique among tenants, the addresses that the
+// Gateway of the tenant asks for, which no other Gateway asks for, the rules
+// of spec.database, and the database and the object store of the Classis
+// Server, which depend on several fields of the spec. The CRD validates
+// everything that depends on one
 // field only.
 type NetEyeTenantValidator struct {
 	reader client.Reader
@@ -63,15 +65,21 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 			return nil, err
 		}
 		errors = append(errors, checks...)
+		if checks, err = v.validateFreeGatewayAddresses(ctx, obj, addedGatewayAddresses(nil, tenantGatewayAddresses(obj))); err != nil {
+			return nil, err
+		}
+		errors = append(errors, checks...)
 	}
 	return nil, tenantInvalid(obj, errors)
 }
 
 // ValidateUpdate validates NetEyeTenant resources on update. The name and the
 // namespace of a resource never change. The version follows the rules of the
-// NetEye resource, the database keeps its type, the database of the Classis
-// Server is checked again, the stores of the tenant are never removed, and a
-// new display name must be unique. An update of a tenant that is being deleted, such as the removal of
+// NetEye resource, the database keeps its type and is never removed, the
+// database of the Classis Server is checked again, the object store of the
+// tenant is never removed, and a new display name, or a new address that the
+// Gateway asks for, must be unique. An update of a tenant that is being
+// deleted, such as the removal of
 // its finalizer, is always accepted.
 func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *NetEyeTenant) (admission.Warnings, error) {
 	if !newObj.DeletionTimestamp.IsZero() {
@@ -91,6 +99,13 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 	}
 	if !sameDisplayName(oldObj.Spec.DisplayName, newObj.Spec.DisplayName) {
 		checks, err := v.validateUniqueDisplayName(ctx, newObj)
+		if err != nil {
+			return nil, err
+		}
+		errors = append(errors, checks...)
+	}
+	if added := addedGatewayAddresses(tenantGatewayAddresses(oldObj), tenantGatewayAddresses(newObj)); len(added) > 0 {
+		checks, err := v.validateFreeGatewayAddresses(ctx, newObj, added)
 		if err != nil {
 			return nil, err
 		}
@@ -238,6 +253,41 @@ func (v *NetEyeTenantValidator) validateUniqueDisplayName(ctx context.Context, t
 		}
 	}
 	return nil, nil
+}
+
+// validateFreeGatewayAddresses refuses an address in added that the annotations
+// of the Gateway of the NetEye resource, or of another tenant, already ask
+// for: two Gateways that ask for the same address compete for it, and one of
+// them gets none. A tenant that is being deleted keeps its addresses until it
+// is gone, because its Gateway still has them. Only the annotations count: the
+// check does not know the addresses that the load balancer pool gave to the
+// Gateways without them. It reads the other resources before the write, so two
+// concurrent writes can both pass it.
+func (v *NetEyeTenantValidator) validateFreeGatewayAddresses(ctx context.Context, tenant *NetEyeTenant, added []string) (field.ErrorList, error) {
+	if v.reader == nil || len(added) == 0 {
+		return nil, nil
+	}
+	resources := &NetEyeList{}
+	if err := v.reader.List(ctx, resources); err != nil {
+		return nil, apierrors.NewInternalError(fmt.Errorf("list NetEye resources: %w", err))
+	}
+	var errors field.ErrorList
+	for i := range resources.Items {
+		neteye := &resources.Items[i]
+		errors = append(errors, gatewayAddressConflicts(added, netEyeGatewayAddresses(neteye), fmt.Sprintf("the Gateway of the NetEye resource %s/%s", neteye.Namespace, neteye.Name))...)
+	}
+	tenants := &NetEyeTenantList{}
+	if err := v.reader.List(ctx, tenants); err != nil {
+		return nil, apierrors.NewInternalError(fmt.Errorf("list NetEyeTenant resources: %w", err))
+	}
+	for i := range tenants.Items {
+		other := &tenants.Items[i]
+		if other.Namespace == tenant.Namespace && other.Name == tenant.Name {
+			continue
+		}
+		errors = append(errors, gatewayAddressConflicts(added, tenantGatewayAddresses(other), fmt.Sprintf("the Gateway of the NetEyeTenant %s", other.Name))...)
+	}
+	return errors, nil
 }
 
 func sameDisplayName(a, b string) bool {

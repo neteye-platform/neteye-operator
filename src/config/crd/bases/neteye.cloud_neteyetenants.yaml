@@ -316,6 +316,56 @@ spec:
                   rule: '!self.matches(''[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]'')'
                 - message: must contain at least one letter or digit
                   rule: self.matches('[^\\P{L}\\x{115F}\\x{1160}\\x{3164}\\x{FFA0}]|\\p{N}')
+              gateway:
+                description: |-
+                  Gateway configures the Gateway of the tenant, in the namespace of the
+                  tenant. Each field that is unset has its default. Set gateway.managed to
+                  false to manage the Gateway of the tenant outside the operator.
+                properties:
+                  annotations:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      Annotations are written to spec.infrastructure.annotations on the
+                      Gateway. Use this for implementation-specific settings such as Cilium LB
+                      IPAM. The Gateway of the tenant does not take the annotations of the
+                      Gateway of the NetEye resource, which can ask for the address of that
+                      Gateway. The webhook refuses an address in lbipam.cilium.io/ips that the
+                      annotations of the Gateway of the NetEye resource or of another tenant
+                      already ask for.
+                    example:
+                      lbipam.cilium.io/ips: 192.0.2.11
+                    type: object
+                  className:
+                    description: |-
+                      ClassName is the GatewayClass used when the operator creates or reconciles
+                      the Gateway. The default is spec.gateway.className of the NetEye
+                      resource.
+                    example: cilium
+                    minLength: 1
+                    type: string
+                  managed:
+                    default: true
+                    description: |-
+                      Managed makes the operator create the Gateway of the tenant, its CA, and
+                      the routes of the services of the tenant. Disable it where the Gateway of
+                      the tenant is managed outside the operator; the operator then deletes the
+                      ones it created. The operator creates them only while it also manages the
+                      Gateway of the NetEye resource.
+                    type: boolean
+                  name:
+                    description: |-
+                      Name is the Gateway name in the namespace of the tenant. The operator
+                      creates the Gateway, and deletes the Gateway that it created with another
+                      name. The Gateway with the new name gets a new address from the load
+                      balancer pool, unless its annotations ask for one, so the clients must
+                      resolve the hostnames of the tenant again. An existing Gateway that this
+                      tenant does not control is rejected and is not changed. The default is
+                      neteye.
+                    example: neteye
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                type: object
               objectStorage:
                 description: |-
                   ObjectStorage is the S3 object store of the tenant, shared by all its
@@ -417,7 +467,10 @@ spec:
           status:
             description: |-
               NetEyeTenantStatus defines the observed state of a NetEye tenant. It has the
-              same fields as the status of the NetEye resource, apart from the services.
+              same fields as the status of the NetEye resource. Its services are the
+              components of the tenant that serve something: the Gateway and the RDP
+              access. The namespace of the tenant has no entry; status.message names it
+              when it is not ready.
             properties:
               currentVersion:
                 description: |-
@@ -439,6 +492,89 @@ spec:
               phase:
                 description: Phase is the aggregate lifecycle state of the tenant.
                 type: string
+              servicesStatus:
+                description: |-
+                  ServicesStatus reports observed state for the Gateway and the RDP access
+                  of the tenant, in the same form as the services of the NetEye resource.
+                  A reconciliation that stops before it reaches them reports them as
+                  Unknown.
+                properties:
+                  alyvix:
+                    description: |-
+                      Alyvix reports the observed state of the RDP access to the Alyvix
+                      sessions. It is Disabled once the tenant does not enable the Alyvix
+                      feature module and the operator has removed the RDP access. While the
+                      removal fails, it is Failed.
+                    properties:
+                      guacamole:
+                        description: |-
+                          Guacamole reports the observed state of the Guacamole web application:
+                          its Deployment as the reconciliation reads it. It is not ready while the
+                          cache of the operator still shows the Deployment as it was before the
+                          operator wrote it. It is set by every reconciliation that reaches the
+                          workloads of the RDP access, also by one that stops before it applies
+                          the Deployment. It is absent while the RDP access is disabled, and while
+                          the reconciliation stops earlier: the NetEye resource is missing or
+                          cannot be read, its version is not supported, or the tenant waits for
+                          the procedure gates of the RDP access.
+                        properties:
+                          message:
+                            description: Message is a human-readable status message
+                              for this service.
+                            type: string
+                          resolvedImage:
+                            description: ResolvedImage is the container image resolved
+                              for this service.
+                            type: string
+                          status:
+                            description: ServiceState is the per-service state reported
+                              in NetEyeServiceStatus.Status.
+                            type: string
+                        type: object
+                      guacd:
+                        description: |-
+                          Guacd reports the observed state of guacd, which connects to the RDP
+                          server of the Alyvix node. It is set like guacamole.
+                        properties:
+                          message:
+                            description: Message is a human-readable status message
+                              for this service.
+                            type: string
+                          resolvedImage:
+                            description: ResolvedImage is the container image resolved
+                              for this service.
+                            type: string
+                          status:
+                            description: ServiceState is the per-service state reported
+                              in NetEyeServiceStatus.Status.
+                            type: string
+                        type: object
+                      status:
+                        description: Status is the observed state of the RDP access.
+                        type: string
+                    type: object
+                  gateway:
+                    description: |-
+                      Gateway reports the observed state of the Gateway of the tenant. It is
+                      Disabled once the Gateway is managed outside the operator, by
+                      spec.gateway.managed of the tenant or of the NetEye resource, and the
+                      operator has removed the Gateway that it created. While the removal
+                      fails, it is Failed.
+                    properties:
+                      message:
+                        description: Message is a human-readable status message for
+                          this service.
+                        type: string
+                      resolvedImage:
+                        description: ResolvedImage is the container image resolved
+                          for this service.
+                        type: string
+                      status:
+                        description: ServiceState is the per-service state reported
+                          in NetEyeServiceStatus.Status.
+                        type: string
+                    type: object
+                type: object
             type: object
         required:
         - spec

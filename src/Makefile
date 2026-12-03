@@ -45,8 +45,13 @@ generate: controller-gen ## Generate code containing DeepCopy methods.
 manifests: controller-gen ## Generate CRD manifests from the API into config/crd/bases.
 	$(CONTROLLER_GEN) crd:crdVersions=v1 paths="./api/..." output:crd:artifacts:config=$(CRD_BASES)
 
+.PHONY: related-images
+related-images: ## Generate the CSV patch that advertises the operand images of each NetEye line.
+	go run ./hack/relatedimages > config/manifests/patches/related-images.yaml.tmp
+	mv config/manifests/patches/related-images.yaml.tmp config/manifests/patches/related-images.yaml
+
 .PHONY: kustomize-manifests
-kustomize-manifests: manifests kustomize operator-sdk ## Generate the Operator SDK CSV base and apply bundle source patches.
+kustomize-manifests: manifests related-images kustomize operator-sdk ## Generate the Operator SDK CSV base and apply bundle source patches.
 	$(OPERATOR_SDK) generate kustomize manifests -q --interactive=false --package $(PACKAGE_NAME)
 
 .PHONY: verify-generated

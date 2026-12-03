@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 )
 
@@ -151,6 +152,43 @@ func TestGeneratedCRDKeepsTheStorageProvidersImmutable(t *testing.T) {
 		if !properties[field] {
 			t.Errorf("generated CRD has no field %q", field)
 		}
+	}
+}
+
+func TestTheGatewayOfATenantHasItsDefaultsWhenUnset(t *testing.T) {
+	for name, gateway := range map[string]*NetEyeTenantGatewaySpec{"no gateway": nil, "empty gateway": {}} {
+		if !gateway.EffectiveManaged() {
+			t.Errorf("%s: not managed, want managed by default", name)
+		}
+		// The literal, not the constant: a new default would make every
+		// upgraded tenant rename its Gateway.
+		if got := gateway.EffectiveName(); got != "neteye" {
+			t.Errorf("%s: name = %q, want neteye", name, got)
+		}
+		if got := gateway.EffectiveClassName("cilium"); got != "cilium" {
+			t.Errorf("%s: class = %q, want the class of the NetEye resource", name, got)
+		}
+		if got := gateway.EffectiveAnnotations(); got != nil {
+			t.Errorf("%s: annotations = %v, want none", name, got)
+		}
+	}
+}
+
+func TestTheGatewayOfATenantTakesItsOwnFields(t *testing.T) {
+	gateway := &NetEyeTenantGatewaySpec{Managed: ptr.To(false), Name: "tenant-gateway", ClassName: "other-class", Annotations: map[string]string{"lbipam.cilium.io/ips": "192.0.2.11"}}
+	if gateway.EffectiveManaged() {
+		t.Error("managed, want unmanaged")
+	}
+	if got := gateway.EffectiveName(); got != "tenant-gateway" {
+		t.Errorf("name = %q", got)
+	}
+	if got := gateway.EffectiveClassName("cilium"); got != "other-class" {
+		t.Errorf("class = %q, want the class of the tenant", got)
+	}
+	annotations := gateway.EffectiveAnnotations()
+	annotations["changed"] = "true"
+	if _, changed := gateway.Annotations["changed"]; changed {
+		t.Error("the annotations are not a copy")
 	}
 }
 

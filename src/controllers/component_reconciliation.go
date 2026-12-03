@@ -94,8 +94,26 @@ func validateComponentID(id componentID) error {
 }
 
 type lifecycleNode struct {
-	ID           componentID
+	ID componentID
+	// Dependencies must be ready before the node runs, and run before it.
 	Dependencies []componentID
+	// After only run before the node in a pass: the node does not wait for
+	// them to be ready, but it sees what they did in the same pass.
+	After []componentID
+}
+
+// predecessors returns the nodes that run before the node in a pass: its
+// dependencies and the nodes it runs after, each once.
+func (node lifecycleNode) predecessors() []componentID {
+	seen := make(map[componentID]struct{}, len(node.Dependencies)+len(node.After))
+	predecessors := make([]componentID, 0, len(node.Dependencies)+len(node.After))
+	for _, id := range append(append([]componentID(nil), node.Dependencies...), node.After...) {
+		if _, exists := seen[id]; !exists {
+			seen[id] = struct{}{}
+			predecessors = append(predecessors, id)
+		}
+	}
+	return predecessors
 }
 
 type lifecycleGraph struct {
@@ -113,6 +131,7 @@ func newLifecycleGraph(nodes []lifecycleNode) (*lifecycleGraph, error) {
 			return nil, fmt.Errorf("duplicate lifecycle node %q", node.ID)
 		}
 		node.Dependencies = append([]componentID(nil), node.Dependencies...)
+		node.After = append([]componentID(nil), node.After...)
 		g.nodes[node.ID] = node
 	}
 	for _, node := range g.nodes {
@@ -126,6 +145,16 @@ func newLifecycleGraph(nodes []lifecycleNode) (*lifecycleGraph, error) {
 			}
 			seen[dependency] = struct{}{}
 		}
+		after := make(map[componentID]struct{}, len(node.After))
+		for _, predecessor := range node.After {
+			if _, exists := g.nodes[predecessor]; !exists {
+				return nil, fmt.Errorf("lifecycle node %q runs after unknown node %q", node.ID, predecessor)
+			}
+			if _, exists := after[predecessor]; exists {
+				return nil, fmt.Errorf("lifecycle node %q runs after node %q twice", node.ID, predecessor)
+			}
+			after[predecessor] = struct{}{}
+		}
 	}
 	if err := g.setOrder(); err != nil {
 		return nil, err
@@ -137,9 +166,10 @@ func (g *lifecycleGraph) setOrder() error {
 	remaining := make(map[componentID]int, len(g.nodes))
 	dependants := make(map[componentID][]componentID, len(g.nodes))
 	for id, node := range g.nodes {
-		remaining[id] = len(node.Dependencies)
-		for _, dependency := range node.Dependencies {
-			dependants[dependency] = append(dependants[dependency], id)
+		predecessors := node.predecessors()
+		remaining[id] = len(predecessors)
+		for _, predecessor := range predecessors {
+			dependants[predecessor] = append(dependants[predecessor], id)
 		}
 	}
 	ready := make([]componentID, 0, len(g.nodes))
@@ -171,6 +201,7 @@ func (g *lifecycleGraph) orderedNodes() []lifecycleNode {
 	for _, id := range g.order {
 		node := g.nodes[id]
 		node.Dependencies = append([]componentID(nil), node.Dependencies...)
+		node.After = append([]componentID(nil), node.After...)
 		nodes = append(nodes, node)
 	}
 	return nodes

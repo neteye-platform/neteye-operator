@@ -12,6 +12,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -814,15 +815,26 @@ func TestComponentsReportReadinessAndDeleteOnlyOwnedResources(t *testing.T) {
 	if outcome := gateway.Ensure(context.Background(), namespace, &neteye.NetEyeEDOTGatewaySpec{}, []string{"https://192.0.2.1"}, "gateway-image", false, owner()); outcome.Phase != PhaseReady {
 		t.Fatalf("gateway outcome=%+v", outcome)
 	}
+	for name, app := range map[string]string{DeploymentName: collectorAppLabel, EDOTGatewayDeploymentName: edotGatewayAppLabel} {
+		assertSpreadAcrossNodes(t, c, namespace, name, app)
+		pdb := &policyv1.PodDisruptionBudget{}
+		assertPresent(t, c, namespace, name, pdb)
+		if pdb.Spec.Selector == nil || pdb.Spec.Selector.MatchLabels["app"] != app {
+			t.Fatalf("%s budget selector=%#v", name, pdb.Spec.Selector)
+		}
+	}
 	if err := collector.Delete(context.Background(), namespace, owner()); err != nil {
 		t.Fatal(err)
 	}
 	assertMissing(t, c, namespace, DeploymentName, &appsv1.Deployment{})
+	assertMissing(t, c, namespace, DeploymentName, &policyv1.PodDisruptionBudget{})
 	assertPresent(t, c, namespace, EDOTGatewayDeploymentName, &appsv1.Deployment{})
+	assertPresent(t, c, namespace, EDOTGatewayDeploymentName, &policyv1.PodDisruptionBudget{})
 	if err := gateway.Delete(context.Background(), namespace, owner()); err != nil {
 		t.Fatal(err)
 	}
 	assertMissing(t, c, namespace, EDOTGatewayDeploymentName, &appsv1.Deployment{})
+	assertMissing(t, c, namespace, EDOTGatewayDeploymentName, &policyv1.PodDisruptionBudget{})
 	if err := c.Create(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: EDOTGatewayConfigMapName, OwnerReferences: []metav1.OwnerReference{{UID: "other", Controller: boolPtr(true)}}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1017,6 +1029,15 @@ func assertPodPeer(t *testing.T, c client.Client, namespace, policyName, directi
 		}
 	}
 	t.Fatalf("policy %s has no %s peer for %s", policyName, peerField, app)
+}
+
+func assertSpreadAcrossNodes(t *testing.T, c client.Client, namespace, name, app string) {
+	t.Helper()
+	deployment := &appsv1.Deployment{}
+	assertPresent(t, c, namespace, name, deployment)
+	if got, want := deployment.Spec.Template.Spec.Affinity, resources.PreferSpreadAcrossNodes(map[string]string{"app": app}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s affinity=%#v want=%#v", name, got, want)
+	}
 }
 
 func assertMissing(t *testing.T, c client.Client, namespace, name string, object client.Object) {

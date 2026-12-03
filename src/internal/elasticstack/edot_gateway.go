@@ -81,6 +81,9 @@ func (c *EDOTGatewayComponent) Ensure(ctx context.Context, namespace string, spe
 	if err := resources.EnsureDeployment(ctx, c.client, edotGatewayDeployment(namespace, spec, image, string(encodedEndpoints), versions), owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
+	if err := resources.EnsurePodDisruptionBudget(ctx, c.client, namespace, EDOTGatewayDeploymentName, map[string]string{"app": edotGatewayAppLabel}, owner); err != nil {
+		return degradedOutcome(ReasonReconcileFailed, "", err)
+	}
 	if err := deleteOwnedResources(ctx, c.client, namespace, owner, edotGatewayLegacyInventory()); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
@@ -116,6 +119,7 @@ func edotGatewayDeployment(namespace string, spec *neteye.NetEyeEDOTGatewaySpec,
 		Spec: appsv1.DeploymentSpec{
 			Replicas: ptr.To(spec.EffectiveReplicas()), Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations}, Spec: corev1.PodSpec{
+				Affinity:   resources.PreferSpreadAcrossNodes(labels),
 				Containers: []corev1.Container{{Name: "edot-gateway", Image: image, Args: []string{"--config", "/etc/edot/config.yaml"}, Ports: collectorPorts(), Env: []corev1.EnvVar{{Name: "ELASTICSEARCH_ENDPOINTS", Value: elasticsearchEndpoints}, {Name: "ELASTICSEARCH_API_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: apiKey.Name}, Key: apiKey.Key}}}}, VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/etc/edot", ReadOnly: true}, {Name: "root-ca", MountPath: rootCAMountPath, ReadOnly: true}}, StartupProbe: healthProbe(5, 30), ReadinessProbe: healthProbe(10, 3), LivenessProbe: healthProbe(10, 3)}},
 				Volumes: []corev1.Volume{
 					{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: EDOTGatewayConfigMapName}, Items: []corev1.KeyToPath{{Key: "edot-gateway-config.yaml", Path: "config.yaml"}}}}},

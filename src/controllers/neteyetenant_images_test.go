@@ -19,7 +19,7 @@ import (
 // operator override them.
 func TestTenantImagesFollowTheNetEyeVersion(t *testing.T) {
 	// The defaults, whatever the environment of the developer overrides.
-	for _, env := range []string{neteye.RelatedImageClassisServerEnv, neteye.RelatedImageRustFSEnv, neteye.RelatedImageS3ClientEnv} {
+	for _, env := range []string{neteye.RelatedImageEnv(neteye.RelatedImageClassisServerEnv, neteye.CurrentNetEyeVersion), neteye.RelatedImageEnv(neteye.RelatedImageRustFSEnv, neteye.CurrentNetEyeVersion), neteye.RelatedImageEnv(neteye.RelatedImageS3ClientEnv, neteye.CurrentNetEyeVersion)} {
 		t.Setenv(env, "")
 	}
 	r, _ := newTenantReconciler(t, netEyeResource())
@@ -38,9 +38,9 @@ func TestTenantImagesFollowTheNetEyeVersion(t *testing.T) {
 		}
 	}
 
-	t.Setenv(neteye.RelatedImageClassisServerEnv, "registry.example/classis-server:dev")
-	t.Setenv(neteye.RelatedImageRustFSEnv, "registry.example/rustfs:dev")
-	t.Setenv(neteye.RelatedImageS3ClientEnv, "registry.example/aws-cli:dev")
+	t.Setenv(neteye.RelatedImageEnv(neteye.RelatedImageClassisServerEnv, neteye.CurrentNetEyeVersion), "registry.example/classis-server:dev")
+	t.Setenv(neteye.RelatedImageEnv(neteye.RelatedImageRustFSEnv, neteye.CurrentNetEyeVersion), "registry.example/rustfs:dev")
+	t.Setenv(neteye.RelatedImageEnv(neteye.RelatedImageS3ClientEnv, neteye.CurrentNetEyeVersion), "registry.example/aws-cli:dev")
 	images, err = r.tenantImages(context.Background())
 	if err != nil {
 		t.Fatal(err)
