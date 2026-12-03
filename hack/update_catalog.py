@@ -518,6 +518,9 @@ def update_nightly_channel(
     names, which keeps the channel linear in size instead of repeating the full
     predecessor list on every entry.
 
+    A nightly older than the head is refused: it comes from the branch of an
+    earlier line and belongs to that line's channel.
+
     Stable channels only advance when a tagged release is promoted by the
     release workflow, never by the nightly build.
     """
@@ -539,6 +542,16 @@ def update_nightly_channel(
     channel = catalog.read_channel(channel_name) or Channel(channel_name)
 
     names = [entry.name for entry in channel.entries if entry.name != bundle_name]
+    if names:
+        head_tag = names[-1].removeprefix(f"{PACKAGE_NAME}.")
+        head_match = NIGHTLY_TAG_PATTERN.fullmatch(head_tag)
+        if head_match and (
+            compare_semver(tag_match.group("version"), head_match.group("version")) < 0
+        ):
+            raise ValueError(
+                f"nightly {tag} is older than the {channel_name} channel head "
+                f"{head_tag}; was it built from the wrong branch?"
+            )
     names.append(bundle_name)
     entries = [Entry(name) for name in names]
     if len(names) >= 2:
