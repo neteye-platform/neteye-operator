@@ -87,7 +87,7 @@ func volumeNamed(pod corev1.PodSpec, name string) *corev1.Volume {
 }
 
 func TestClassisServerDeploymentIsHardenedAndKeepsNothing(t *testing.T) {
-	d := classisServerDeployment(classisServerTenant(), "image", "sum", "secrets")
+	d := classisServerDeployment(classisServerTenant(), "image", "packages", "sum", "secrets")
 	if d.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType || *d.Spec.Replicas != 1 {
 		t.Errorf("strategy = %v replicas = %d, want Recreate with one replica", d.Spec.Strategy.Type, *d.Spec.Replicas)
 	}
@@ -143,7 +143,7 @@ func TestClassisServerDeploymentIsHardenedAndKeepsNothing(t *testing.T) {
 // The Server reads its environment under CLASSIS_SERVER__ since the product
 // was renamed; the old FLEET_SERVER__ prefix is ignored by it.
 func TestClassisServerDeploymentUsesTheClassisNames(t *testing.T) {
-	d := classisServerDeployment(classisServerTenant(), "image", "sum", "secrets")
+	d := classisServerDeployment(classisServerTenant(), "image", "packages", "sum", "secrets")
 	container := d.Spec.Template.Spec.Containers[0]
 	for _, env := range container.Env {
 		if strings.HasPrefix(env.Name, "FLEET_SERVER") {
@@ -239,20 +239,67 @@ func TestClassisServerConfigDecodesToItsSettings(t *testing.T) {
 }
 
 // The configuration lists the revoked Package Signers in [packages], and has no
-// [packages] section while none is revoked: a Classis Server release without
-// the list refuses the section.
+// list while none is revoked.
 func TestClassisServerConfigListsTheRevokedPackageSigners(t *testing.T) {
 	tenant := classisServerTenant()
 	for _, signers := range [][]string{nil, {}} {
-		if config := mustClassisServerConfig(t, tenant, signers...); strings.Contains(config, "packages") || strings.Contains(config, "revoked_signers") {
-			t.Errorf("with no revoked signer the configuration has a [packages] section:\n%s", config)
+		if config := mustClassisServerConfig(t, tenant, signers...); strings.Contains(config, "revoked_signers") {
+			t.Errorf("with no revoked signer the configuration lists signers:\n%s", config)
 		}
 	}
 
 	config := mustClassisServerConfig(t, tenant, signerFingerprint("a"), signerFingerprint("b"))
-	want := "[packages]\nrevoked_signers = [\"" + signerFingerprint("a") + "\", \"" + signerFingerprint("b") + "\"]\n"
+	want := "revoked_signers = [\"" + signerFingerprint("a") + "\", \"" + signerFingerprint("b") + "\"]\n"
 	if !strings.Contains(config, want) {
 		t.Errorf("the configuration lacks %q:\n%s", want, config)
+	}
+}
+
+// The server reads its Packages from the directory that the init container
+// fills, and has no [blobs] section: with a repository it keeps no artifact of
+// its own, and the two sections together stop it at start.
+func TestClassisServerConfigReadsThePackagesFromTheRepository(t *testing.T) {
+	config := mustClassisServerConfig(t, classisServerTenant())
+	if want := "[packages.repository]\npath = \"/srv/classis/repository\"\n"; !strings.Contains(config, want) {
+		t.Errorf("the configuration lacks %q:\n%s", want, config)
+	}
+	if strings.Contains(config, "blobs") {
+		t.Errorf("the configuration has a [blobs] section:\n%s", config)
+	}
+}
+
+// An init container copies the repository of the Packages image into an
+// emptyDir, and the server mounts it read-only.
+func TestClassisServerDeploymentCopiesThePackagesFromAnImage(t *testing.T) {
+	pod := classisServerDeployment(classisServerTenant(), "server", "packages", "sum", "secrets").Spec.Template.Spec
+	if len(pod.InitContainers) != 1 {
+		t.Fatalf("init containers = %d, want 1", len(pod.InitContainers))
+	}
+	init := pod.InitContainers[0]
+	if init.Name != "packages" || init.Image != "packages" || !reflect.DeepEqual(init.Command, []string{"cp", "-R", "/repository/.", "/srv/classis/repository/"}) {
+		t.Errorf("init container = %s %s %v", init.Name, init.Image, init.Command)
+	}
+	if init.SecurityContext == nil || !*init.SecurityContext.ReadOnlyRootFilesystem || *init.SecurityContext.AllowPrivilegeEscalation || *pod.SecurityContext.RunAsUser != classisServerUID || !*pod.SecurityContext.RunAsNonRoot {
+		t.Errorf("init container is not restricted and non-root: %#v", init.SecurityContext)
+	}
+	repository := volumeNamed(pod, "repository")
+	if repository == nil || repository.EmptyDir == nil || repository.EmptyDir.SizeLimit == nil || repository.EmptyDir.SizeLimit.String() != "256Mi" {
+		t.Fatalf("repository volume = %#v, want an emptyDir of 256Mi", repository)
+	}
+	mounts := func(container corev1.Container) []corev1.VolumeMount {
+		var found []corev1.VolumeMount
+		for _, mount := range container.VolumeMounts {
+			if mount.Name == "repository" {
+				found = append(found, mount)
+			}
+		}
+		return found
+	}
+	if got := mounts(init); !reflect.DeepEqual(got, []corev1.VolumeMount{{Name: "repository", MountPath: "/srv/classis/repository"}}) {
+		t.Errorf("init mounts = %v, want the repository writable", got)
+	}
+	if got := mounts(pod.Containers[0]); !reflect.DeepEqual(got, []corev1.VolumeMount{{Name: "repository", MountPath: "/srv/classis/repository", ReadOnly: true}}) {
+		t.Errorf("server mounts = %v, want the repository read-only", got)
 	}
 }
 
@@ -289,7 +336,7 @@ func TestClassisServerConfigEscapesTheValuesOfTheSpec(t *testing.T) {
 func TestClassisServerTakesItsDatabaseCredentialsFromDBConnection(t *testing.T) {
 	tenant := classisServerTenant()
 	tenant.Spec.ClassisServer.DBConnection.PasswordSecret = &neteye.NetEyeSecretKeySelector{Name: "db-password", Key: "pw"}
-	pod := classisServerDeployment(tenant, "image", "sum", "secrets").Spec.Template.Spec
+	pod := classisServerDeployment(tenant, "image", "packages", "sum", "secrets").Spec.Template.Spec
 	user := envNamed(pod.Containers[0], "CLASSIS_SERVER__DATABASE__POSTGRES__USER")
 	if user == nil || user.ValueFrom.SecretKeyRef.Name != "db" || user.ValueFrom.SecretKeyRef.Key != "username" {
 		t.Errorf("user = %#v, want db/username", user)
@@ -323,6 +370,9 @@ func TestClassisServerImageFollowsTheNetEyeVersion(t *testing.T) {
 		}
 		if got := deployment.Spec.Template.Spec.Containers[0].Image; got != want {
 			t.Errorf("image = %q, want %q", got, want)
+		}
+		if got, want := deployment.Spec.Template.Spec.InitContainers[0].Image, currentImages(t).ClassisPackagesImage; got != want {
+			t.Errorf("packages image = %q, want %q", got, want)
 		}
 	}
 }
@@ -361,8 +411,8 @@ func TestClassisServerRefusesThePackageSignersTheNetEyeResourceRevokes(t *testin
 	}
 
 	config, unrevoked := observe()
-	if strings.Contains(config, "[packages]") {
-		t.Fatalf("no signer is revoked, yet the configuration has a [packages] section:\n%s", config)
+	if strings.Contains(config, "revoked_signers") {
+		t.Fatalf("no signer is revoked, yet the configuration lists signers:\n%s", config)
 	}
 
 	revoke(signerFingerprint("b"), signerFingerprint("a"))
@@ -381,8 +431,8 @@ func TestClassisServerRefusesThePackageSignersTheNetEyeResourceRevokes(t *testin
 
 	revoke()
 	config, cleared := observe()
-	if strings.Contains(config, "[packages]") {
-		t.Errorf("the list is empty again, yet the configuration has a [packages] section:\n%s", config)
+	if strings.Contains(config, "revoked_signers") {
+		t.Errorf("the list is empty again, yet the configuration lists signers:\n%s", config)
 	}
 	if cleared == revoked {
 		t.Errorf("clearing the list left the pod template at configuration version %q", cleared)
@@ -537,7 +587,7 @@ func TestClassisServerConfigHasNoTLSAndNoAgentsSection(t *testing.T) {
 // The probes ask over plain HTTP, and the startup probe outlasts the 180 s the
 // server retries PostgreSQL at startup.
 func TestClassisServerStartupProbeOutlastsTheServerRetries(t *testing.T) {
-	probe := classisServerDeployment(classisServerTenant(), "image", "sum", "secrets").Spec.Template.Spec.Containers[0].StartupProbe
+	probe := classisServerDeployment(classisServerTenant(), "image", "packages", "sum", "secrets").Spec.Template.Spec.Containers[0].StartupProbe
 	if total := probe.PeriodSeconds * probe.FailureThreshold; total < 200 {
 		t.Errorf("startup probe allows %d s, want at least 200", total)
 	}
@@ -552,7 +602,7 @@ func TestClassisServerStartupProbeOutlastsTheServerRetries(t *testing.T) {
 func TestClassisServerMountsNoAgentKeyNorTLSNorObjectStore(t *testing.T) {
 	tenant := classisServerTenant()
 	tenant.Spec.CABundle = &neteye.NetEyeConfigMapKeySelector{Name: "tenant-ca-bundle", Key: "ca.pem"}
-	pod := classisServerDeployment(tenant, "image", "sum", "secrets").Spec.Template.Spec
+	pod := classisServerDeployment(tenant, "image", "packages", "sum", "secrets").Spec.Template.Spec
 	for _, volume := range pod.Volumes {
 		switch volume.Name {
 		case "agent-token-key", "tls", "client-ca", "s3-ca", "s3-credentials", "ca-bundle":

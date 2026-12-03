@@ -67,16 +67,16 @@ func TestPinnedClassisServerImageAcceptsTheRenderedConfiguration(t *testing.T) {
 
 	t.Run("without revoked signers", func(t *testing.T) {
 		config := renderedClassisServerConfig(t, tenant, nil)
-		if strings.Contains(config, "[packages]") {
-			t.Fatalf("a configuration without revoked signers has a [packages] section:\n%s", config)
+		if strings.Contains(config, "revoked_signers") {
+			t.Fatalf("a configuration without revoked signers lists revoked signers:\n%s", config)
 		}
 		assertConfigurationAccepted(t, image, tenant, config)
 	})
 
 	t.Run("with revoked signers", func(t *testing.T) {
 		config := renderedClassisServerConfig(t, tenant, signers)
-		if !strings.Contains(config, "[packages]") {
-			t.Fatalf("a configuration with revoked signers has no [packages] section:\n%s", config)
+		if !strings.Contains(config, "revoked_signers") {
+			t.Fatalf("a configuration with revoked signers lists no revoked signers:\n%s", config)
 		}
 		assertConfigurationAccepted(t, image, tenant, config)
 	})
@@ -124,7 +124,7 @@ func assertConfigurationAccepted(t *testing.T, image string, tenant *neteye.NetE
 // network. It returns what the server wrote before it stopped.
 func runClassisServerImage(t *testing.T, image string, tenant *neteye.NetEyeTenant, config string) string {
 	t.Helper()
-	container := classisServerDeployment(tenant, image, "config", "secrets").Spec.Template.Spec.Containers[0]
+	container := classisServerDeployment(tenant, image, "packages", "config", "secrets").Spec.Template.Spec.Containers[0]
 
 	root := t.TempDir()
 	writeClassisServerFile(t, root, "/etc/classis/config/"+classisServerConfigFile, config)
