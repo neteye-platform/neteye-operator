@@ -19,33 +19,24 @@ import (
 // operator override them.
 func TestTenantImagesFollowTheNetEyeVersion(t *testing.T) {
 	// The defaults, whatever the environment of the developer overrides.
-	for _, env := range []string{neteye.RelatedImageEnv(neteye.RelatedImageClassisServerEnv, neteye.CurrentNetEyeVersion), neteye.RelatedImageEnv(neteye.RelatedImageRustFSEnv, neteye.CurrentNetEyeVersion), neteye.RelatedImageEnv(neteye.RelatedImageS3ClientEnv, neteye.CurrentNetEyeVersion)} {
-		t.Setenv(env, "")
-	}
+	t.Setenv(neteye.RelatedImageEnv(neteye.RelatedImageClassisServerEnv, neteye.CurrentNetEyeVersion), "")
 	r, _ := newTenantReconciler(t, netEyeResource())
 	images, err := r.tenantImages(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, image := range map[string]string{"classis-server": images.ClassisServerImage, "rustfs": images.RustFSImage, "s3-client": images.S3ClientImage} {
-		if image == "" {
-			t.Errorf("no %s image for NetEye %s", name, neteye.CurrentNetEyeVersion)
-		}
-	}
-	for _, image := range []string{images.ClassisServerImage, images.RustFSImage, images.S3ClientImage} {
-		if !strings.Contains(image, "@sha256:") {
-			t.Errorf("image %q is not pinned by digest", image)
-		}
+	if image := images.ClassisServerImage; image == "" {
+		t.Errorf("no classis-server image for NetEye %s", neteye.CurrentNetEyeVersion)
+	} else if !strings.Contains(image, "@sha256:") {
+		t.Errorf("image %q is not pinned by digest", image)
 	}
 
 	t.Setenv(neteye.RelatedImageEnv(neteye.RelatedImageClassisServerEnv, neteye.CurrentNetEyeVersion), "registry.example/classis-server:dev")
-	t.Setenv(neteye.RelatedImageEnv(neteye.RelatedImageRustFSEnv, neteye.CurrentNetEyeVersion), "registry.example/rustfs:dev")
-	t.Setenv(neteye.RelatedImageEnv(neteye.RelatedImageS3ClientEnv, neteye.CurrentNetEyeVersion), "registry.example/aws-cli:dev")
 	images, err = r.tenantImages(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if images.ClassisServerImage != "registry.example/classis-server:dev" || images.RustFSImage != "registry.example/rustfs:dev" || images.S3ClientImage != "registry.example/aws-cli:dev" {
+	if images.ClassisServerImage != "registry.example/classis-server:dev" {
 		t.Errorf("overrides ignored: %#v", images)
 	}
 }

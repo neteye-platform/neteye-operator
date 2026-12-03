@@ -7,15 +7,12 @@ const (
 	// DefaultClassisServerDBName is the database of the Classis Server on the
 	// PostgreSQL of the tenant.
 	DefaultClassisServerDBName = "classis"
-	// DefaultClassisServerObjectStoragePrefix is the key prefix the Classis
-	// Server owns in the bucket of the tenant.
-	DefaultClassisServerObjectStoragePrefix = "classis/"
 )
 
 // NetEyeClassisServerSpec defines the Classis Server of a tenant: one
-// instance, with its records in the PostgreSQL of the tenant and its package
-// artifacts in the object store of the tenant, so that the pod writes nothing
-// to its filesystem. The image is the one the operator ships for the NetEye
+// instance, with its records in the PostgreSQL of the tenant. The artifacts of
+// the packages uploaded to it live in an emptyDir of its pod and are lost when
+// the pod is replaced. The image is the one the operator ships for the NetEye
 // version.
 type NetEyeClassisServerSpec struct {
 	// Enabled runs the server. When false, the operator removes the Deployment
@@ -28,11 +25,6 @@ type NetEyeClassisServerSpec struct {
 	// passwordSecret are required.
 	// +kubebuilder:validation:Optional
 	DBConnection *ClassisServerDBConnectionSpec `json:"dbConnection,omitempty"`
-
-	// ObjectStorage is the part of the object store of the tenant that the
-	// server owns.
-	// +kubebuilder:validation:Optional
-	ObjectStorage *ClassisServerObjectStorageSpec `json:"objectStorage,omitempty"`
 
 	// AdminUsersSecretName names a Secret whose basic-users key holds the file
 	// of the operator plane users, with their Argon2id password hashes. When it
@@ -82,19 +74,6 @@ type ClassisServerDBConnectionSpec struct {
 	PasswordSecret *NetEyeSecretKeySelector `json:"passwordSecret,omitempty"`
 }
 
-// ClassisServerObjectStorageSpec is the part of the bucket of the tenant that
-// the Classis Server owns.
-type ClassisServerObjectStorageSpec struct {
-	// Prefix is the key prefix the server owns, ending in a slash. At startup
-	// the server deletes the objects under it that no package names, so no
-	// other writer may share it.
-	// +kubebuilder:default="classis/"
-	// +kubebuilder:validation:MinLength=2
-	// +kubebuilder:validation:MaxLength=512
-	// +kubebuilder:validation:Pattern=`^[^/].*/$`
-	Prefix string `json:"prefix,omitempty"`
-}
-
 // ClassisServerNetworkSpec narrows the network policies of the server. The
 // policies are native (networking.k8s.io/v1) and follow the rule of the other
 // components: where a native policy cannot name the peer (the Kubernetes API,
@@ -115,12 +94,4 @@ func (s *NetEyeClassisServerSpec) EffectiveDBName() string {
 		return DefaultClassisServerDBName
 	}
 	return s.DBConnection.DBName
-}
-
-// EffectiveObjectStoragePrefix returns the key prefix the Classis Server owns.
-func (s *NetEyeClassisServerSpec) EffectiveObjectStoragePrefix() string {
-	if s == nil || s.ObjectStorage == nil || s.ObjectStorage.Prefix == "" {
-		return DefaultClassisServerObjectStoragePrefix
-	}
-	return s.ObjectStorage.Prefix
 }

@@ -6,7 +6,6 @@ package v1alpha1
 import (
 	"os"
 	"regexp"
-	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -96,28 +95,18 @@ func TestNetEyeTenantAlyvixEnabledAndEffectiveRDPPorts(t *testing.T) {
 	}
 }
 
-// TestGeneratedCRDKeepsTheStorageProvidersImmutable keeps the rule that
-// forbids moving the objects between a local and an external object store.
-func TestGeneratedCRDKeepsTheStorageProvidersImmutable(t *testing.T) {
+// TestGeneratedCRDHasNoImageNorObjectStore keeps out of the spec the images,
+// which come from the operator for the NetEye version, and an object store: the
+// Classis Server keeps its artifacts in its pod.
+func TestGeneratedCRDHasNoImageNorObjectStore(t *testing.T) {
 	data, err := os.ReadFile("../../config/crd/bases/neteye.cloud_neteyetenants.yaml")
 	if err != nil {
 		t.Fatalf("read generated NetEyeTenant CRD: %v", err)
-	}
-	crd := string(data)
-	if got := strings.Count(crd, "self.provider == oldSelf.provider"); got != 1 {
-		t.Errorf("generated CRD has %d immutable providers, want 1 (objectStorage)", got)
-	}
-	for _, want := range []string{"external is required when provider is external", "external must not be set when provider is local", "local must not be set when provider is external"} {
-		if got := strings.Count(crd, want); got != 1 {
-			t.Errorf("generated CRD has rule %q %d times, want 1", want, got)
-		}
 	}
 	var parsed map[string]any
 	if err := yaml.Unmarshal(data, &parsed); err != nil {
 		t.Fatalf("parse generated NetEyeTenant CRD: %v", err)
 	}
-	// The images come from the operator for the NetEye version: none of these
-	// is a field.
 	properties := map[string]bool{}
 	var walk func(node any)
 	walk = func(node any) {
@@ -143,12 +132,12 @@ func TestGeneratedCRDKeepsTheStorageProvidersImmutable(t *testing.T) {
 	}
 	schema := versions[0].(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any)
 	walk(schema["properties"].(map[string]any)["spec"])
-	for _, field := range []string{"image", "imageName", "instances", "hostname", "blobs"} {
+	for _, field := range []string{"image", "imageName", "instances", "hostname", "blobs", "objectStorage", "provider"} {
 		if properties[field] {
 			t.Errorf("generated CRD still has the field %q", field)
 		}
 	}
-	for _, field := range []string{"provider", "dbConnection", "objectStorage"} {
+	for _, field := range []string{"database", "dbConnection"} {
 		if !properties[field] {
 			t.Errorf("generated CRD has no field %q", field)
 		}

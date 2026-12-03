@@ -39,9 +39,8 @@ func SetupNetEyeTenantWebhookWithManager(mgr ctrl.Manager) error {
 // cannot express: the version transitions, the namespace of a tenant, a
 // display name that is unique among tenants, the addresses that the
 // Gateway of the tenant asks for, which no other Gateway asks for, the rules
-// of spec.database, and the database and the object store of the Classis
-// Server, which depend on several fields of the spec. The CRD validates
-// everything that depends on one
+// of spec.database, and the database of the Classis Server, which depends on
+// several fields of the spec. The CRD validates everything that depends on one
 // field only.
 type NetEyeTenantValidator struct {
 	reader client.Reader
@@ -76,18 +75,16 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 // ValidateUpdate validates NetEyeTenant resources on update. The name and the
 // namespace of a resource never change. The version follows the rules of the
 // NetEye resource, the database keeps its type and is never removed, the
-// database of the Classis Server is checked again, the object store of the
-// tenant is never removed, and a new display name, or a new address that the
-// Gateway asks for, must be unique. An update of a tenant that is being
-// deleted, such as the removal of
-// its finalizer, is always accepted.
+// database of the Classis Server is checked again, and a new display name, or
+// a new address that the Gateway asks for, must be unique. An update of a
+// tenant that is being deleted, such as the removal of its finalizer, is
+// always accepted.
 func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *NetEyeTenant) (admission.Warnings, error) {
 	if !newObj.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
 	errors := validateDatabase(oldObj, newObj)
 	errors = append(errors, ValidateClassisServer(newObj)...)
-	errors = append(errors, validateStoresKept(oldObj, newObj)...)
 	if err := validateVersionOnUpdate(oldObj.Spec.Version, newObj.Spec.Version); err != nil {
 		errors = append(errors, err)
 	} else if oldObj.Spec.Version != newObj.Spec.Version {
@@ -114,22 +111,18 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 	return nil, tenantInvalid(newObj, errors)
 }
 
-// ValidateClassisServer enforces that a Classis Server has the database and
-// the object store of the tenant, and that dbConnection names its credentials
-// on an External database.
+// ValidateClassisServer enforces that a Classis Server has the database of the
+// tenant, and that dbConnection names its credentials on an External database.
 func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
 	server := tenant.Spec.ClassisServer
 	if server == nil {
 		return nil
 	}
-	var errors field.ErrorList
-	if tenant.Spec.ObjectStorage == nil {
-		errors = append(errors, field.Required(field.NewPath("spec", "objectStorage"), "classisServer needs objectStorage"))
-	}
 	database := tenant.Spec.Database
 	if database == nil {
-		return append(errors, field.Required(field.NewPath("spec", "database"), "classisServer needs database"))
+		return field.ErrorList{field.Required(field.NewPath("spec", "database"), "classisServer needs database")}
 	}
+	var errors field.ErrorList
 	connection := server.DBConnection
 	path := field.NewPath("spec", "classisServer", "dbConnection")
 	if database.Type == TenantDatabaseExternal {
@@ -139,19 +132,6 @@ func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
 		if connection == nil || connection.PasswordSecret == nil {
 			errors = append(errors, field.Required(path.Child("passwordSecret"), "required when spec.database.type is External"))
 		}
-	}
-	return errors
-}
-
-// validateStoresKept refuses the removal of the object store of a tenant. The
-// CRD keeps its provider immutable, but its rule compares the old and the new
-// store only when both exist: removing the store and adding it again with
-// another provider would move the records without a migration. A store can be
-// added to a tenant that has none.
-func validateStoresKept(oldObj, newObj *NetEyeTenant) field.ErrorList {
-	var errors field.ErrorList
-	if oldObj.Spec.ObjectStorage != nil && newObj.Spec.ObjectStorage == nil {
-		errors = append(errors, field.Forbidden(field.NewPath("spec", "objectStorage"), "must not be removed once set: its provider is immutable"))
 	}
 	return errors
 }

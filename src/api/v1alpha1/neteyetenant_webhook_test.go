@@ -253,32 +253,27 @@ func TestNetEyeTenantSpecDefaults(t *testing.T) {
 	}
 }
 
-// The rules that tie the Classis Server to the database and the object store
-// of the tenant live in the webhook: OLM refuses a CRD upgrade that adds them to
-// spec as CEL.
-func TestNetEyeTenantValidatorChecksTheStoresOfTheClassisServer(t *testing.T) {
+// The rules that tie the Classis Server to the database of the tenant live in
+// the webhook: OLM refuses a CRD upgrade that adds them to spec as CEL.
+func TestNetEyeTenantValidatorChecksTheDatabaseOfTheClassisServer(t *testing.T) {
 	secret := &NetEyeSecretKeySelector{Name: "classis-db", Key: "password"}
 	external := externalTestDatabase()
-	storage := &TenantObjectStorageSpec{Provider: TenantStorageLocal}
 	cases := []struct {
 		name       string
 		database   *TenantDatabaseSpec
-		storage    *TenantObjectStorageSpec
 		connection *ClassisServerDBConnectionSpec
 		want       []string
 	}{
-		{name: "nothing", want: []string{"classisServer needs database", "classisServer needs objectStorage"}},
-		{name: "no object storage", database: external, connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}, want: []string{"classisServer needs objectStorage"}},
-		{name: "external without credentials", database: external, storage: storage, want: []string{"usernameSecret", "passwordSecret"}},
-		{name: "external without a password", database: external, storage: storage, connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret}, want: []string{"passwordSecret"}},
-		{name: "external with credentials", database: external, storage: storage, connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}},
-		{name: "external with its database name", database: external, storage: storage, connection: &ClassisServerDBConnectionSpec{DBName: "classis_lab", UsernameSecret: secret, PasswordSecret: secret}},
+		{name: "no database", connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}, want: []string{"classisServer needs database"}},
+		{name: "external without credentials", database: external, want: []string{"usernameSecret", "passwordSecret"}},
+		{name: "external without a password", database: external, connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret}, want: []string{"passwordSecret"}},
+		{name: "external with credentials", database: external, connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}},
+		{name: "external with its database name", database: external, connection: &ClassisServerDBConnectionSpec{DBName: "classis_lab", UsernameSecret: secret, PasswordSecret: secret}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
 			tenant.Spec.Database = tc.database
-			tenant.Spec.ObjectStorage = tc.storage
 			tenant.Spec.ClassisServer = &NetEyeClassisServerSpec{DBConnection: tc.connection}
 			_, created := tenantValidator(t).ValidateCreate(context.Background(), tenant)
 			_, updated := tenantValidator(t).ValidateUpdate(context.Background(), tenant.DeepCopy(), tenant)
@@ -293,34 +288,6 @@ func TestNetEyeTenantValidatorChecksTheStoresOfTheClassisServer(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// The object store of the tenant can be added and changed, but not removed:
-// removing it and adding it again would change its provider without a
-// migration.
-func TestNetEyeTenantValidatorKeepsTheStoresOfTheTenant(t *testing.T) {
-	bare := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
-	withStores := bare.DeepCopy()
-	withStores.Spec.ObjectStorage = &TenantObjectStorageSpec{Provider: TenantStorageLocal}
-	resized := withStores.DeepCopy()
-	resized.Spec.ObjectStorage.Local = &TenantLocalObjectStorageSpec{StorageSize: "20Gi"}
-
-	v := tenantValidator(t)
-	if _, err := v.ValidateUpdate(context.Background(), bare, withStores); err != nil {
-		t.Errorf("adding the stores rejected: %v", err)
-	}
-	if _, err := v.ValidateUpdate(context.Background(), withStores, resized); err != nil {
-		t.Errorf("changing a store rejected: %v", err)
-	}
-	if _, err := v.ValidateUpdate(context.Background(), withStores, bare); err == nil || !strings.Contains(err.Error(), "spec.objectStorage") {
-		t.Errorf("removing the object store: error = %v, want %q", err, "spec.objectStorage")
-	}
-	deleting := bare.DeepCopy()
-	now := metav1.Now()
-	deleting.DeletionTimestamp = &now
-	if _, err := v.ValidateUpdate(context.Background(), withStores, deleting); err != nil {
-		t.Errorf("tenant being deleted rejected: %v", err)
 	}
 }
 

@@ -6,10 +6,8 @@ package controllers
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -47,20 +45,17 @@ const (
 
 	classisServerConfigVersionAnnotation = "neteye.cloud/classis-server-config-resource-version"
 	classisServerConfigFile              = "server.toml"
+
+	// classisServerDataMount is where the emptyDir of the server is mounted, the
+	// data directory of the image. The server keeps there the artifacts of the
+	// uploaded packages, under classisServerDataDir, which it creates owner-only.
+	classisServerDataMount = "/var/lib/classis"
+	classisServerDataDir   = classisServerDataMount + "/data"
 )
 
 // classisServerSelector selects the pods of the server.
 func classisServerSelector() map[string]string {
 	return map[string]string{"app.kubernetes.io/name": classisServerName}
-}
-
-// classisServerPodLabels are the labels of the pods of the server: its
-// selector, and the mark that lets the policy of the local object store admit
-// it.
-func classisServerPodLabels() map[string]string {
-	labels := classisServerSelector()
-	labels[tenantObjectStorageClientLabel] = "true"
-	return labels
 }
 
 // classisServerDBCredentials are the Secret keys of the user name and of the
@@ -73,17 +68,6 @@ func classisServerDBCredentials(tenant *neteye.NetEyeTenant) (username, password
 	return neteye.NetEyeSecretKeySelector{}, neteye.NetEyeSecretKeySelector{}
 }
 
-// classisServerCABundle is the CA bundle the server verifies an external
-// object store with, when the tenant sets one. A local store is verified
-// against the CA of the tenant.
-func classisServerCABundle(tenant *neteye.NetEyeTenant) *neteye.NetEyeConfigMapKeySelector {
-	if tenant.Spec.ObjectStorage.IsLocal() || tenant.Spec.CABundle == nil {
-		return nil
-	}
-	bundle := tenant.Spec.EffectiveCABundle()
-	return &bundle
-}
-
 // classisServerFile is the TOML configuration file of the server. The order of
 // the fields is the order of the rendered keys and tables.
 type classisServerFile struct {
@@ -91,7 +75,6 @@ type classisServerFile struct {
 	Log      classisServerLog      `toml:"log"`
 	REST     classisServerREST     `toml:"rest"`
 	Database classisServerDatabase `toml:"database"`
-	Blobs    classisServerBlobs    `toml:"blobs"`
 	// Packages is nil, and the file has no [packages] section, while no Package
 	// Signer is revoked.
 	Packages *classisServerPackages `toml:"packages,omitempty"`
@@ -128,23 +111,12 @@ type classisServerPostgres struct {
 	TLS          bool   `toml:"tls"`
 }
 
-type classisServerBlobs struct {
-	Store string          `toml:"store"`
-	S3    classisServerS3 `toml:"s3"`
-}
-
-type classisServerS3 struct {
-	Endpoint            string `toml:"endpoint"`
-	Bucket              string `toml:"bucket"`
-	Region              string `toml:"region"`
-	Prefix              string `toml:"prefix"`
-	SecretAccessKeyFile string `toml:"secret_access_key_file,omitempty"`
-	CAFile              string `toml:"ca_file,omitempty"`
-}
-
 // classisServerFileOf builds the configuration of the server. Secrets are
-// paths of the files the Deployment mounts; the database user and the S3
-// access key are the values that come from the environment.
+// paths of the files the Deployment mounts; the database user is the value that
+// comes from the environment.
+//
+// The file has no [blobs] section: the server keeps the artifacts of the
+// packages in its data directory, the default.
 //
 // The server speaks plain HTTP: a reverse proxy in front of it ends TLS. The
 // server admits an agent only by the bearer token it issued when the host
@@ -156,19 +128,9 @@ type classisServerS3 struct {
 func classisServerFileOf(tenant *neteye.NetEyeTenant, revokedSigners []string) classisServerFile {
 	spec := tenant.Spec.ClassisServer
 	database := tenantDatabaseEndpointOf(tenant)
-	storage := tenantObjectStorageEndpointOf(tenant)
 	logFormat := spec.LogFormat
 	if logFormat == "" {
 		logFormat = "json"
-	}
-	s3 := classisServerS3{Endpoint: storage.Endpoint, Bucket: storage.Bucket, Region: storage.Region, Prefix: spec.EffectiveObjectStoragePrefix()}
-	if storage.CredentialsSecret != "" {
-		s3.SecretAccessKeyFile = classisServerMount("s3-credentials") + "/secret-access-key"
-	}
-	if storage.CASecret != nil {
-		s3.CAFile = classisServerMount("s3-ca") + "/ca.crt"
-	} else if ca := classisServerCABundle(tenant); ca != nil {
-		s3.CAFile = classisServerMount("ca-bundle") + "/" + ca.Key
 	}
 	var packages *classisServerPackages
 	if len(revokedSigners) > 0 {
@@ -189,7 +151,6 @@ func classisServerFileOf(tenant *neteye.NetEyeTenant, revokedSigners []string) c
 			CAFile:       classisServerMount("db-ca") + "/ca.crt",
 			TLS:          true,
 		}},
-		Blobs:    classisServerBlobs{Store: "s3", S3: s3},
 		Packages: packages,
 	}
 }
@@ -231,6 +192,28 @@ func (r *NetEyeTenantReconciler) revokedPackageSigners(ctx context.Context) ([]s
 	return slices.Compact(signers), nil
 }
 
+func secretEnv(name, secret, key string) corev1.EnvVar {
+	return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: key}}}
+}
+
+func restrictedContainerSecurityContext() *corev1.SecurityContext {
+	return &corev1.SecurityContext{
+		ReadOnlyRootFilesystem:   ptr.To(true),
+		AllowPrivilegeEscalation: ptr.To(false),
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+	}
+}
+
+func nonRootPodSecurityContext(uid int64) *corev1.PodSecurityContext {
+	return &corev1.PodSecurityContext{
+		RunAsNonRoot:   ptr.To(true),
+		RunAsUser:      ptr.To(uid),
+		RunAsGroup:     ptr.To(uid),
+		FSGroup:        ptr.To(uid),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+}
+
 func classisServerMount(volume string) string { return "/etc/classis/" + volume }
 
 func secretVolume(name, secretName string) corev1.Volume {
@@ -246,46 +229,40 @@ func secretKeyVolume(name string, key neteye.NetEyeSecretKeySelector, path strin
 // classisServerDeployment builds the Deployment of the server. One replica and
 // the Recreate strategy: the database lock lets only one server run, so the old
 // pod stops before the new one starts. The root filesystem is read-only and the
-// only writable volume is an emptyDir for /tmp: the server keeps its records in
-// PostgreSQL and its artifacts in S3.
+// only writable volumes are two emptyDirs, for /tmp and for the data directory:
+// the server keeps its records in PostgreSQL and the artifacts of the uploaded
+// packages in the data directory, which a new pod starts empty.
 func classisServerDeployment(tenant *neteye.NetEyeTenant, image, configVersion, secretsVersions string) *appsv1.Deployment {
 	spec := tenant.Spec.ClassisServer
 	database := tenantDatabaseEndpointOf(tenant)
-	storage := tenantObjectStorageEndpointOf(tenant)
 	username, password := classisServerDBCredentials(tenant)
 	labels := classisServerSelector()
 
 	volumes := []corev1.Volume{
 		{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: classisServerName}}}},
 		{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		secretVolume("admin-users", classisServerAdminUsersSecret(spec)),
 		secretKeyVolume("db-password", password, "password"),
 		secretKeyVolume("db-ca", database.CASecret, "ca.crt"),
 	}
 	env := []corev1.EnvVar{
 		{Name: "RUST_LOG", Value: spec.LogLevel},
+		{Name: classisServerEnvPrefix + "DATA_DIR", Value: classisServerDataDir},
 		secretEnv(classisServerEnvPrefix+"DATABASE__POSTGRES__USER", username.Name, username.Key),
-	}
-	if storage.CredentialsSecret != "" {
-		volumes = append(volumes, secretVolume("s3-credentials", storage.CredentialsSecret))
-		env = append(env, secretEnv(classisServerEnvPrefix+"BLOBS__S3__ACCESS_KEY_ID", storage.CredentialsSecret, "access-key-id"))
-	}
-	if storage.CASecret != nil {
-		volumes = append(volumes, secretKeyVolume("s3-ca", *storage.CASecret, "ca.crt"))
-	} else if ca := classisServerCABundle(tenant); ca != nil {
-		volumes = append(volumes, corev1.Volume{Name: "ca-bundle", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: ca.Name}, Items: []corev1.KeyToPath{{Key: ca.Key, Path: ca.Key}}}}})
 	}
 	mounts := []corev1.VolumeMount{
 		{Name: "config", MountPath: "/etc/classis/config", ReadOnly: true},
 		{Name: "tmp", MountPath: "/tmp"},
+		{Name: "data", MountPath: classisServerDataMount},
 	}
-	for _, volume := range volumes[2:] {
+	for _, volume := range volumes[3:] {
 		mounts = append(mounts, corev1.VolumeMount{Name: volume.Name, MountPath: classisServerMount(volume.Name), ReadOnly: true})
 	}
 
 	// /livez and /readyz are served on the operator plane, outside its Basic
 	// authentication, over plain HTTP. The startup probe allows 300 s (60 times
-	// 5 s): at startup the server retries PostgreSQL and S3 for up to 180 s, and
+	// 5 s): at startup the server retries PostgreSQL for up to 180 s, and
 	// the kubelet must not kill it while it does.
 	probe := func(path string) *corev1.Probe {
 		return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: path, Scheme: corev1.URISchemeHTTP, Port: intstr.FromString("admin")}}, PeriodSeconds: 10, TimeoutSeconds: 2, FailureThreshold: 3}
@@ -300,7 +277,7 @@ func classisServerDeployment(tenant *neteye.NetEyeTenant, image, configVersion, 
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: classisServerPodLabels(), Annotations: map[string]string{classisServerConfigVersionAnnotation: configVersion, classisServerSecretsVersionsAnnotation: secretsVersions}},
+				ObjectMeta: metav1.ObjectMeta{Labels: classisServerSelector(), Annotations: map[string]string{classisServerConfigVersionAnnotation: configVersion, classisServerSecretsVersionsAnnotation: secretsVersions}},
 				Spec: corev1.PodSpec{
 					AutomountServiceAccountToken:  ptr.To(false),
 					TerminationGracePeriodSeconds: ptr.To(int64(30)),
@@ -377,21 +354,8 @@ func anyPeerPorts(ports []any) map[string]any {
 	return map[string]any{"ports": ports}
 }
 
-// s3Port is the port of the S3 endpoint, 443 when the URL names none.
-func s3Port(endpoint string) int64 {
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return 443
-	}
-	port, err := strconv.ParseInt(parsed.Port(), 10, 32)
-	if err != nil || port <= 0 {
-		return 443
-	}
-	return port
-}
-
 // classisServerNetworkPolicySpec opens, over the default deny of the tenant, the
-// planes of the server, its way to PostgreSQL, to the object store and to DNS.
+// planes of the server, its way to PostgreSQL and to DNS.
 //
 // The agent plane (4320) is open to any source: a native policy cannot select
 // the nodes of the PCS proxy, and the server admits an agent only by the bearer
@@ -404,9 +368,8 @@ func s3Port(endpoint string) int64 {
 // they are empty. The policy lists no rule for the kubelet: the kubelet probes
 // 4321 from the node, and Cilium admits the traffic of the local node to its
 // pods whatever the policies say, so the probes pass with the plane closed.
-// The egress to the database and to an external object store is open to any
-// destination on their ports, because a native policy cannot name a service
-// outside the cluster.
+// The egress to the database is open to any destination on its port, because
+// a native policy cannot name a service outside the cluster.
 func classisServerNetworkPolicySpec(tenant *neteye.NetEyeTenant) map[string]any {
 	network := tenant.Spec.ClassisServer.Network
 	ingress := []any{anyPeerPorts(resources.NetworkPolicyPorts("TCP", classisServerAgentPort))}
@@ -414,15 +377,7 @@ func classisServerNetworkPolicySpec(tenant *neteye.NetEyeTenant) map[string]any 
 		ingress = append(ingress, map[string]any{"from": cidrPeers(network.AdminIngressCIDRs), "ports": resources.NetworkPolicyPorts("TCP", classisServerAdminPort)})
 	}
 	database := tenantDatabaseEndpointOf(tenant)
-	storage := tenantObjectStorageEndpointOf(tenant)
-	egress := []any{dnsEgress}
-	anyPorts := []int64{int64(database.Port)}
-	if storage.Local {
-		egress = append(egress, tenantObjectStorageEgress())
-	} else if port := s3Port(storage.Endpoint); anyPorts[0] != port {
-		anyPorts = append(anyPorts, port)
-	}
-	egress = append(egress, anyPeerPorts(resources.NetworkPolicyPorts("TCP", anyPorts...)))
+	egress := []any{dnsEgress, anyPeerPorts(resources.NetworkPolicyPorts("TCP", int64(database.Port)))}
 	return map[string]any{
 		"podSelector": podSelector(classisServerSelector()),
 		"policyTypes": []any{"Ingress", "Egress"},
@@ -432,20 +387,14 @@ func classisServerNetworkPolicySpec(tenant *neteye.NetEyeTenant) map[string]any 
 }
 
 // classisServerComponents returns the lifecycle nodes and operations of the
-// server, or none when the tenant has no server. An enabled server comes after
-// the object store of the tenant; the database is External, so there is
-// nothing to wait for. A disabled server only deletes its Deployment, so it
-// waits for the namespace alone: a store that never becomes ready must not
-// keep a disabled server running.
+// server, or none when the tenant has no server. The server comes after the
+// namespace alone: the database is External, so there is nothing else to wait
+// for.
 func (r *NetEyeTenantReconciler) classisServerComponents(ctx context.Context, tenant *neteye.NetEyeTenant) ([]lifecycleNode, map[componentID]componentOperation) {
 	if tenant.Spec.ClassisServer == nil {
 		return nil, nil
 	}
-	dependencies := []componentID{tenantNamespaceComponentID}
-	if tenant.Spec.ClassisServer.Enabled && tenant.Spec.ObjectStorage != nil {
-		dependencies = append(dependencies, tenantObjectStorageComponentID)
-	}
-	return []lifecycleNode{{ID: classisServerComponentID, Dependencies: dependencies}},
+	return []lifecycleNode{{ID: classisServerComponentID, Dependencies: []componentID{tenantNamespaceComponentID}}},
 		map[componentID]componentOperation{classisServerComponentID: func() (componentResult, error) { return r.reconcileClassisServer(ctx, tenant) }}
 }
 
@@ -498,7 +447,7 @@ func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, ten
 	if err := resources.EnsureNetworkPolicy(ctx, r.Client, tenant.Namespace, classisServerName, classisServerNetworkPolicySpec(tenant), owner); err != nil {
 		return degradedResult(classisServerComponentID, "NetworkPolicyFailed", err.Error(), r.failureRequeue(), err)
 	}
-	secretsVersions, err := r.secretVersions(ctx, tenant.Namespace, secrets, classisServerCABundle(tenant))
+	secretsVersions, err := r.secretVersions(ctx, tenant.Namespace, secrets)
 	if err != nil {
 		return degradedResult(classisServerComponentID, "SecretCheckFailed", err.Error(), r.failureRequeue(), err)
 	}
@@ -519,12 +468,7 @@ func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, ten
 // reads its environment from.
 func classisServerSecretNames(tenant *neteye.NetEyeTenant) []string {
 	username, password := classisServerDBCredentials(tenant)
-	storage := tenantObjectStorageEndpointOf(tenant)
-	names := []string{classisServerAdminUsersSecret(tenant.Spec.ClassisServer), username.Name, password.Name, tenantDatabaseEndpointOf(tenant).CASecret.Name, storage.CredentialsSecret}
-	if storage.CASecret != nil {
-		names = append(names, storage.CASecret.Name)
-	}
-	return names
+	return []string{classisServerAdminUsersSecret(tenant.Spec.ClassisServer), username.Name, password.Name, tenantDatabaseEndpointOf(tenant).CASecret.Name}
 }
 
 // missingSecrets names the Secrets among names that do not exist yet, so that

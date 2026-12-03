@@ -15,7 +15,6 @@ import (
 	"golang.org/x/crypto/argon2"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -90,7 +89,7 @@ func TestRandomPasswordIsLongAlphanumericAndFresh(t *testing.T) {
 // the clear credentials in one Secret, the hash in the other, which the pod mounts.
 // The next reconciliation changes neither.
 func TestClassisServerGeneratesItsAdministratorOnce(t *testing.T) {
-	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenantWithoutUsers(), netEyeResource()}, classisServerSecrets("s3", "db", "db-ca")...)
+	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenantWithoutUsers(), netEyeResource()}, classisServerSecrets("db", "db-ca")...)
 	r, c := newTenantReconciler(t, objects...)
 	reconcileTenant(t, r)
 
@@ -142,7 +141,7 @@ func TestClassisServerGeneratesItsAdministratorOnce(t *testing.T) {
 func TestClassisServerKeepsAnExistingAdministrator(t *testing.T) {
 	chosen := "chosen-by-a-person-0123456789ab"
 	existing := secretWithData(classisServerAdminSecretName, map[string]string{classisServerAdminUserKey: classisServerAdminUsername, classisServerAdminPassKey: chosen})
-	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenantWithoutUsers(), existing, netEyeResource()}, classisServerSecrets("s3", "db", "db-ca")...)
+	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenantWithoutUsers(), existing, netEyeResource()}, classisServerSecrets("db", "db-ca")...)
 	r, c := newTenantReconciler(t, objects...)
 	reconcileTenant(t, r)
 
@@ -165,7 +164,7 @@ func TestClassisServerKeepsAnExistingAdministrator(t *testing.T) {
 // component says which Secret to delete, and the file keeps its content.
 func TestClassisServerDoesNotOverwriteUsersWithoutTheirPassword(t *testing.T) {
 	users := secretWithData("classis-server-admin-users", map[string]string{"basic-users": "admin = \"keep-me\"\n"})
-	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenantWithoutUsers(), users, netEyeResource()}, classisServerSecrets("s3", "db", "db-ca")...)
+	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenantWithoutUsers(), users, netEyeResource()}, classisServerSecrets("db", "db-ca")...)
 	r, c := newTenantReconciler(t, objects...)
 	reconcileTenant(t, r)
 
@@ -215,17 +214,14 @@ func secretsVersionsOf(t *testing.T, c client.Client) string {
 	return versions
 }
 
-// Changing a mounted Secret or the CA bundle changes the pod template, so the
-// Recreate strategy restarts the server that reads those files at startup only.
+// Changing a mounted Secret changes the pod template, so the Recreate strategy
+// restarts the server that reads those files at startup only.
 // A reconciliation without a write changes nothing. The template names resource
 // versions, never a digest of the data of a Secret.
 func TestClassisServerRestartsWhenAMountedSecretChanges(t *testing.T) {
 	tenant := classisServerTenant()
-	tenant.Spec.CABundle = &neteye.NetEyeConfigMapKeySelector{Name: "bundle", Key: "ca.pem"}
-	bundle := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: "bundle"}, Data: map[string]string{"ca.pem": "one"}}
-	objects := []client.Object{plainNamespace(testTenant), tenant, bundle, netEyeResource(),
+	objects := []client.Object{plainNamespace(testTenant), tenant, netEyeResource(),
 		secretWithData("admin", map[string]string{"basic-users": "admin = \"a\"\n"}),
-		secretWithData("s3", map[string]string{"access-key-id": "id", "secret-access-key": "secret"}),
 		secretWithData("db", map[string]string{"username": "classis", "password": "p"}),
 		secretWithData("db-ca", map[string]string{"ca.crt": "ca"})}
 	r, c := newTenantReconciler(t, objects...)
@@ -238,20 +234,13 @@ func TestClassisServerRestartsWhenAMountedSecretChanges(t *testing.T) {
 	if got := secretsVersionsOf(t, c); got != first {
 		t.Errorf("the versions changed although nothing was written: %q, then %q", first, got)
 	}
-	for _, secret := range []string{"admin", "s3", "db", "db-ca"} {
+	for _, secret := range []string{"admin", "db", "db-ca"} {
 		if !strings.Contains(first, "secret/"+secret+"=") {
 			t.Errorf("the versions %q do not name the Secret %q", first, secret)
 		}
 	}
 
 	for name, change := range map[string]func(){
-		"the S3 credentials": func() {
-			s3 := getSecret(t, c, "s3")
-			s3.Data["secret-access-key"] = []byte("rotated")
-			if err := c.Update(ctx, s3); err != nil {
-				t.Fatal(err)
-			}
-		},
 		"the database password": func() {
 			db := getSecret(t, c, "db")
 			db.Data["password"] = []byte("rotated")
@@ -263,16 +252,6 @@ func TestClassisServerRestartsWhenAMountedSecretChanges(t *testing.T) {
 			admin := getSecret(t, c, "admin")
 			admin.Data["basic-users"] = []byte("admin = \"b\"\n")
 			if err := c.Update(ctx, admin); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"the CA bundle": func() {
-			configMap := &corev1.ConfigMap{}
-			if err := c.Get(ctx, types.NamespacedName{Namespace: testTenant, Name: "bundle"}, configMap); err != nil {
-				t.Fatal(err)
-			}
-			configMap.Data["ca.pem"] = "two"
-			if err := c.Update(ctx, configMap); err != nil {
 				t.Fatal(err)
 			}
 		},

@@ -171,14 +171,14 @@ func (r *NetEyeTenantReconciler) getSecretIfPresent(ctx context.Context, namespa
 	return secret, nil
 }
 
-// secretVersions lists the resource versions of the Secrets names and of the
-// ConfigMap ca, when given, as one string for a pod template annotation: the
+// secretVersions lists the resource versions of the Secrets names as one
+// string for a pod template annotation: the
 // pod reads those files at startup only, so a change of one of them rolls the
 // pod. It names resource versions rather than digesting the data, as the
 // collector does, so that no hash of a secret reaches the pod template; a write
 // that changes only the metadata of a Secret rolls the pod too. A source that
 // does not exist is listed as absent.
-func (r *NetEyeTenantReconciler) secretVersions(ctx context.Context, namespace string, secretNames []string, ca *neteye.NetEyeConfigMapKeySelector) (string, error) {
+func (r *NetEyeTenantReconciler) secretVersions(ctx context.Context, namespace string, secretNames []string) (string, error) {
 	unique := map[string]struct{}{}
 	for _, name := range secretNames {
 		if name != "" {
@@ -191,7 +191,7 @@ func (r *NetEyeTenantReconciler) secretVersions(ctx context.Context, namespace s
 	}
 	sort.Strings(names)
 
-	versions := make([]string, 0, len(names)+1)
+	versions := make([]string, 0, len(names))
 	for _, name := range names {
 		secret, err := r.getSecretIfPresent(ctx, namespace, name)
 		if err != nil {
@@ -202,18 +202,6 @@ func (r *NetEyeTenantReconciler) secretVersions(ctx context.Context, namespace s
 			continue
 		}
 		versions = append(versions, "secret/"+name+"="+secret.ResourceVersion)
-	}
-	if ca != nil {
-		configMap := &corev1.ConfigMap{}
-		err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ca.Name}, configMap)
-		switch {
-		case apierrors.IsNotFound(err):
-			versions = append(versions, "configmap/"+ca.Name+"=absent")
-		case err != nil:
-			return "", fmt.Errorf("get ConfigMap %q: %w", ca.Name, err)
-		default:
-			versions = append(versions, "configmap/"+ca.Name+"="+configMap.ResourceVersion)
-		}
 	}
 	return strings.Join(versions, ","), nil
 }

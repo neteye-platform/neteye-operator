@@ -61,9 +61,8 @@ spec:
           spec:
             description: |-
               NetEyeTenantSpec defines the desired state of a NetEye tenant. The rules
-              that tie classisServer to database and objectStorage are checked by the
-              validating webhook, not by CEL: OLM refuses a CRD upgrade that adds a
-              validation rule to spec.
+              that tie classisServer to database are checked by the validating webhook,
+              not by CEL: OLM refuses a CRD upgrade that adds a validation rule to spec.
             properties:
               alyvix:
                 description: |-
@@ -120,7 +119,7 @@ spec:
               classisServer:
                 description: |-
                   ClassisServer is the Classis Server of the tenant. When it is not
-                  set, the tenant has none. It needs database and objectStorage.
+                  set, the tenant has none. It needs database.
                 properties:
                   adminUsersSecretName:
                     description: |-
@@ -216,22 +215,6 @@ spec:
                           type: string
                         maxItems: 32
                         type: array
-                    type: object
-                  objectStorage:
-                    description: |-
-                      ObjectStorage is the part of the object store of the tenant that the
-                      server owns.
-                    properties:
-                      prefix:
-                        default: classis/
-                        description: |-
-                          Prefix is the key prefix the server owns, ending in a slash. At startup
-                          the server deletes the objects under it that no package names, so no
-                          other writer may share it.
-                        maxLength: 512
-                        minLength: 2
-                        pattern: ^[^/].*/$
-                        type: string
                     type: object
                 required:
                 - enabled
@@ -366,81 +349,6 @@ spec:
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
                 type: object
-              objectStorage:
-                description: |-
-                  ObjectStorage is the S3 object store of the tenant, shared by all its
-                  services.
-                properties:
-                  external:
-                    description: External is the bucket of the external S3 service.
-                    properties:
-                      bucket:
-                        description: Bucket is the name of the bucket.
-                        maxLength: 63
-                        minLength: 3
-                        type: string
-                      credentialsSecretName:
-                        description: |-
-                          CredentialsSecretName names a Secret of the tenant namespace with the
-                          access-key-id and secret-access-key keys. When empty, the services use
-                          the workload identity of their platform.
-                        maxLength: 253
-                        type: string
-                      endpoint:
-                        description: |-
-                          Endpoint is the https URL of the S3 service. When a private CA signs its
-                          certificate, the tenant's spec.caBundle holds that CA.
-                        maxLength: 512
-                        pattern: ^https://.+
-                        type: string
-                      region:
-                        default: us-east-1
-                        description: |-
-                          Region is the region the requests are signed for. It must be the region
-                          of the bucket on a service that checks it.
-                        maxLength: 63
-                        minLength: 1
-                        type: string
-                    required:
-                    - bucket
-                    - endpoint
-                    type: object
-                  local:
-                    description: Local tunes the rustfs instance of the tenant.
-                    properties:
-                      storageClassName:
-                        description: |-
-                          StorageClassName is the storage class of the volume. When empty, the
-                          default class is used.
-                        maxLength: 253
-                        type: string
-                      storageSize:
-                        default: 10Gi
-                        description: StorageSize is the size of the volume.
-                        maxLength: 32
-                        type: string
-                    type: object
-                  provider:
-                    description: |-
-                      Provider is local for a single rustfs instance that the operator runs in
-                      the tenant namespace, or external for an S3 service that someone else
-                      runs.
-                    enum:
-                    - local
-                    - external
-                    type: string
-                required:
-                - provider
-                type: object
-                x-kubernetes-validations:
-                - message: provider is immutable
-                  rule: self.provider == oldSelf.provider
-                - message: external must not be set when provider is local
-                  rule: self.provider != 'local' || !has(self.external)
-                - message: external is required when provider is external
-                  rule: self.provider != 'external' || has(self.external)
-                - message: local must not be set when provider is external
-                  rule: self.provider != 'external' || !has(self.local)
               useProcedureGates:
                 default: true
                 description: |-
