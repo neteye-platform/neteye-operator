@@ -7,6 +7,7 @@ package keycloak
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -184,7 +185,7 @@ func clusterExtensionSpec() map[string]any {
 // integration: its TLS Certificate, Keycloak instance, and HTTPRoute. A nil
 // gateway means the Gateway is managed outside the operator, so the
 // Certificate and HTTPRoute are deleted instead.
-func (c *Component) EnsureResources(ctx context.Context, namespace string, image string, caBundle resources.CABundleRef, identity neteye.NetEyeIdentitySpec, gateway *resources.GatewayRef, issuerRef resources.CertificateIssuerRef, owner metav1.OwnerReference) (bool, string, error) {
+func (c *Component) EnsureResources(ctx context.Context, namespace string, image string, caBundle resources.CABundleRef, identity neteye.NetEyeIdentitySpec, gateway *resources.GatewayRef, issuerRef resources.CertificateIssuerRef, proxy resources.Proxy, owner metav1.OwnerReference) (bool, string, error) {
 	ctx = logf.IntoContext(ctx, c.log)
 	if gateway != nil {
 		if err := resources.EnsureCertificate(ctx, c.client, namespace, TLSCertificateName, TLSSecretName, RouteHostname, []string{RouteHostname}, issuerRef, &owner); err != nil {
@@ -211,7 +212,7 @@ func (c *Component) EnsureResources(ctx context.Context, namespace string, image
 			return false, certificateMessage, nil
 		}
 	}
-	if err := c.EnsureInstance(ctx, namespace, image, caBundle, identity, &owner); err != nil {
+	if err := c.EnsureInstance(ctx, namespace, image, caBundle, identity, proxy, &owner); err != nil {
 		return false, "", fmt.Errorf("ensure keycloak instance: %w", err)
 	}
 	if err := c.EnsurePodDisruptionBudget(ctx, namespace, owner); err != nil {
@@ -317,7 +318,7 @@ func (c *Component) IsUserReady(ctx context.Context, namespace, name string) (bo
 	return true, "", nil
 }
 
-func (c *Component) EnsureInstance(ctx context.Context, namespace, image string, caBundle resources.CABundleRef, identity neteye.NetEyeIdentitySpec, owner *metav1.OwnerReference) error {
+func (c *Component) EnsureInstance(ctx context.Context, namespace, image string, caBundle resources.CABundleRef, identity neteye.NetEyeIdentitySpec, proxy resources.Proxy, owner *metav1.OwnerReference) error {
 	userCAVersion, err := resources.UserCABundleVersion(ctx, c.client, namespace, caBundle)
 	if err != nil {
 		return fmt.Errorf("read user CA bundle: %w", err)
@@ -326,7 +327,7 @@ func (c *Component) EnsureInstance(ctx context.Context, namespace, image string,
 		GVK:       keycloakGVK(),
 		Name:      InstanceName,
 		Namespace: namespace,
-		Spec:      keycloakInstanceSpec(image, caBundle, userCAVersion, identity),
+		Spec:      withKeycloakProxy(keycloakInstanceSpec(image, caBundle, userCAVersion, identity), proxy),
 		Owner:     owner,
 	})
 	if err != nil {
@@ -396,6 +397,37 @@ func keycloakInstanceSpec(image string, caBundle resources.CABundleRef, userCAVe
 	if env := keycloakEnv(identity.PodExtraEnvVars); len(env) > 0 {
 		spec["env"] = env
 	}
+	return spec
+}
+
+// withKeycloakProxy adds the proxy variables to the env of a Keycloak spec,
+// after the extra variables of the identity, and rolls the Keycloak pods when
+// the proxy changes. Without a proxy it leaves the spec as it is.
+func withKeycloakProxy(spec map[string]any, proxy resources.Proxy) map[string]any {
+	if !proxy.Enabled() {
+		return spec
+	}
+	env, _ := spec["env"].([]any)
+	spec["env"] = append(slices.Clone(env), proxy.KeycloakEnv()...)
+	unsupported, _ := spec["unsupported"].(map[string]any)
+	if unsupported == nil {
+		return spec
+	}
+	template, _ := unsupported["podTemplate"].(map[string]any)
+	if template == nil {
+		return spec
+	}
+	metadata, _ := template["metadata"].(map[string]any)
+	if metadata == nil {
+		metadata = map[string]any{}
+		template["metadata"] = metadata
+	}
+	annotations, _ := metadata["annotations"].(map[string]any)
+	if annotations == nil {
+		annotations = map[string]any{}
+		metadata["annotations"] = annotations
+	}
+	annotations[resources.ProxyVersionAnnotation] = proxy.Version
 	return spec
 }
 

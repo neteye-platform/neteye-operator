@@ -443,6 +443,60 @@ spec:
                 example: neteye-internal-issuer
                 minLength: 1
                 type: string
+              proxy:
+                description: |-
+                  Proxy routes the outbound traffic of the NetEye workloads through an
+                  HTTP(S) proxy. The operator sets HTTP_PROXY, HTTPS_PROXY and NO_PROXY on
+                  every workload that it manages, in the shared NetEye namespace and in
+                  every tenant, and lets their egress NetworkPolicies reach the proxy.
+                properties:
+                  addresses:
+                    description: |-
+                      Addresses are the IP addresses or CIDRs of the proxy. The egress
+                      NetworkPolicies of the workloads allow them on the ports of httpProxy
+                      and httpsProxy, since a NetworkPolicy cannot select a hostname.
+                    items:
+                      type: string
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  credentialsSecretName:
+                    description: |-
+                      CredentialsSecretName names an optional Secret in the shared NetEye
+                      namespace whose username and password keys authenticate to the proxy.
+                      The operator adds them to the proxy URLs in a Secret of its own in every
+                      namespace with workloads, so they never appear in a pod spec.
+                    minLength: 1
+                    type: string
+                  httpProxy:
+                    description: |-
+                      HTTPProxy is the proxy URL for plain HTTP requests, for example
+                      http://proxy.example.com:3128. It must not carry credentials: put them
+                      in the Secret of credentialsSecretName. At least one of httpProxy and
+                      httpsProxy is required.
+                    example: http://proxy.example.com:3128
+                    minLength: 1
+                    type: string
+                  httpsProxy:
+                    description: |-
+                      HTTPSProxy is the proxy URL for HTTPS requests, for example
+                      http://proxy.example.com:3128. It must not carry credentials.
+                    example: http://proxy.example.com:3128
+                    minLength: 1
+                    type: string
+                  noProxy:
+                    description: |-
+                      NoProxy lists the destinations that the workloads reach directly:
+                      hostnames, domains (a leading dot matches the subdomains), IP addresses
+                      and CIDRs. The operator adds the cluster DNS domains, the Services that
+                      it manages, the identity hostname and the Elasticsearch endpoints.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - addresses
+                type: object
               useProcedureGates:
                 default: true
                 description: |-
