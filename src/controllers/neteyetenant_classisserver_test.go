@@ -124,6 +124,17 @@ func TestClassisServerDeploymentIsHardenedAndKeepsNothing(t *testing.T) {
 	if !mounted {
 		t.Errorf("mounts = %v, want the data volume writable at /var/lib/classis", container.VolumeMounts)
 	}
+	// The operator socket lives at its default path, in an emptyDir too.
+	if run := volumeNamed(pod, "run"); run == nil || run.EmptyDir == nil {
+		t.Errorf("run volume = %#v, want an emptyDir", run)
+	}
+	socket := false
+	for _, mount := range container.VolumeMounts {
+		socket = socket || (mount.Name == "run" && mount.MountPath == "/run/classis" && !mount.ReadOnly)
+	}
+	if !socket {
+		t.Errorf("mounts = %v, want the run volume writable at /run/classis", container.VolumeMounts)
+	}
 	if dataDir := envNamed(container, "CLASSIS_SERVER__DATA_DIR"); dataDir == nil || dataDir.Value != "/var/lib/classis/data" {
 		t.Errorf("CLASSIS_SERVER__DATA_DIR = %v, want /var/lib/classis/data", dataDir)
 	}

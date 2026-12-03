@@ -51,6 +51,9 @@ const (
 	// uploaded packages, under classisServerDataDir, which it creates owner-only.
 	classisServerDataMount = "/var/lib/classis"
 	classisServerDataDir   = classisServerDataMount + "/data"
+	// classisServerRunMount holds the operator Unix socket, which the server
+	// always opens at its default path, /run/classis/admin.sock.
+	classisServerRunMount = "/run/classis"
 )
 
 // classisServerSelector selects the pods of the server.
@@ -229,9 +232,10 @@ func secretKeyVolume(name string, key neteye.NetEyeSecretKeySelector, path strin
 // classisServerDeployment builds the Deployment of the server. One replica and
 // the Recreate strategy: the database lock lets only one server run, so the old
 // pod stops before the new one starts. The root filesystem is read-only and the
-// only writable volumes are two emptyDirs, for /tmp and for the data directory:
-// the server keeps its records in PostgreSQL and the artifacts of the uploaded
-// packages in the data directory, which a new pod starts empty.
+// only writable volumes are emptyDirs, for /tmp, for the operator socket and for
+// the data directory: the server keeps its records in PostgreSQL and the
+// artifacts of the uploaded packages in the data directory, which a new pod
+// starts empty.
 func classisServerDeployment(tenant *neteye.NetEyeTenant, image, configVersion, secretsVersions string) *appsv1.Deployment {
 	spec := tenant.Spec.ClassisServer
 	database := tenantDatabaseEndpointOf(tenant)
@@ -242,6 +246,7 @@ func classisServerDeployment(tenant *neteye.NetEyeTenant, image, configVersion, 
 		{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: classisServerName}}}},
 		{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		{Name: "run", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		secretVolume("admin-users", classisServerAdminUsersSecret(spec)),
 		secretKeyVolume("db-password", password, "password"),
 		secretKeyVolume("db-ca", database.CASecret, "ca.crt"),
@@ -255,8 +260,9 @@ func classisServerDeployment(tenant *neteye.NetEyeTenant, image, configVersion, 
 		{Name: "config", MountPath: "/etc/classis/config", ReadOnly: true},
 		{Name: "tmp", MountPath: "/tmp"},
 		{Name: "data", MountPath: classisServerDataMount},
+		{Name: "run", MountPath: classisServerRunMount},
 	}
-	for _, volume := range volumes[3:] {
+	for _, volume := range volumes[4:] {
 		mounts = append(mounts, corev1.VolumeMount{Name: volume.Name, MountPath: classisServerMount(volume.Name), ReadOnly: true})
 	}
 

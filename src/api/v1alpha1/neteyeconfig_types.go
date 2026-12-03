@@ -474,7 +474,7 @@ var netEyeVersionMap = map[string]NetEyeComponents{
 		EDOTGatewayImage:   "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1",
 		GuacamoleImage:     "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
 		GuacdImage:         "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
-		ClassisServerImage: "ghcr.io/neteye-platform/classis-server:0.2.0@sha256:d1ffdcb674f5ec6e8c6f9300c47e9b1cd12fa8b8114135c0dd8f1e25d041ddf4",
+		ClassisServerImage: "ghcr.io/neteye-platform/classis-server:0.3.0@sha256:8eeeae3351c007737233d1f5aaa836d972213c0188143e1f11c97fa4654ca290",
 	},
 }
 
