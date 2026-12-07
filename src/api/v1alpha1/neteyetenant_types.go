@@ -122,8 +122,9 @@ const (
 // NetEyeVulnerabilityManagementSpec configures the vulnerability management
 // feature module of a tenant. While it is enabled, the tenant runs the service
 // in its namespace, exposed by the Gateway of the tenant on the hostname
-// vulnerability-management.tenant-<tenant>.neteyelocal, and the Keycloak
-// clients that may call it.
+// vulnerability-management.tenant-<tenant>.neteyelocal. The operator creates no
+// Keycloak client for it: neteye satellite config create and the setup of the
+// asset module of the tenant create the clients that call it.
 type NetEyeVulnerabilityManagementSpec struct {
 	// Enabled enables the module for the tenant. Disabling it removes what the
 	// operator created for it and leaves the Secrets that people provided.

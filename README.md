@@ -169,9 +169,15 @@ spec:
   `passwordSecret`, both required while the module is enabled), so they may
   contain any character and are never written to the pod spec: the pod reads
   them from the Secrets. The role must not be a superuser, because row-level
-  security does not apply to superusers. The egress policy opens the host and
-  port of `spec.database`, and the pods restart when one of the Secrets
-  changes.
+  security does not apply to superusers. The pods restart when one of the
+  Secrets changes.
+- **Network policies.** The ingress policy opens TCP port 8080 of the service
+  to every source, as for Guacamole, because a NetworkPolicy cannot select the
+  proxy of the Gateway. The egress policy allows DNS (TCP and UDP ports 53 and
+  5353) to any address, Keycloak on TCP port 8080 in the namespace of the
+  `NetEye` resource, and the port of `spec.database`: only to that address when
+  the host is an IP address, and to any address when it is a DNS name, because
+  a NetworkPolicy cannot select a DNS name.
 - **NetEye 4.52 and later.** The 4.51 line ships no image of the module, and
   the operator refuses a tenant on 4.51 that enables it.
 - **Image.** From the release data of the NetEye line, like the other operands;
