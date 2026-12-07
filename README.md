@@ -155,11 +155,10 @@ spec:
 - **No Keycloak clients.** The operator creates none. The service accepts the
   tokens of the `master` realm (the realm is not configurable yet) whose
   audience is `vulnerability-management`, and checks the `spaces` and `roles`
-  claims that mappers fix on each client. The clients are created outside the operator: the collector
-  client of a space by `neteye satellite config create` for a satellite that
-  enables the collector, and the client of the GLPI plugin by the tenant setup
-  where GLPI is present. Keycloak
-  generates their secrets.
+  claims that mappers fix on each client. The clients are created outside the
+  operator: the collector client of a space by `neteye satellite config create`
+  for a satellite that enables the collector, and the client of the GLPI plugin
+  by the tenant setup where GLPI is present. Keycloak generates their secrets.
 - **The database is the one of the tenant.** The module needs
   `spec.database` (type `External`: host, port and the Secret key with the CA
   that signs the server certificate), which the operator does not provision yet.
@@ -174,7 +173,8 @@ spec:
   port of `spec.database`, and the pods restart when one of the Secrets
   changes.
 - **Image.** From the release data of the NetEye line, like the other operands;
-  `RELATED_IMAGE_VULNERABILITY_MANAGEMENT_<line>` (for example `_4_52`) overrides it.
+  `RELATED_IMAGE_VULNERABILITY_MANAGEMENT_<line>` (for example `_4_52`)
+  overrides it.
 - **Status.** `status.servicesStatus.vulnerabilityManagement` of the tenant
   reports `Ready`, `NotReady` (the Deployment or the route is not ready yet),
   `Failed` (a Secret of `dbConnection` or `spec.database` is missing or invalid,
@@ -182,9 +182,9 @@ spec:
   or `Unknown` (the reconciliation stopped before it). It carries a message and
   the resolved image, and a module that is not ready also shows in the phase and
   message of the tenant.
-- **Disabling** removes what the operator created and leaves your Secrets. The proxy that publishes
-  `/neteye/vulnerability/api` on the frontend is part of the NetEye
-  installation, not of the operator.
+- **Disabling** removes what the operator created and leaves your Secrets. The
+  proxy that publishes `/neteye/vulnerability/api` on the frontend is part of
+  the NetEye installation, not of the operator.
 
 ### Alyvix RDP access
 
