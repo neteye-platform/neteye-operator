@@ -505,6 +505,11 @@ func (r *NetEyeTenantReconciler) reconcileVulnerabilityManagement(ctx context.Co
 		message := fmt.Sprintf("unsupported NetEye version '%s'; supported versions are: %v", ne.Spec.Version, neteye.SupportedVersions())
 		return degradedResult(id, "UnsupportedVersion", message, r.failureRequeue(), fmt.Errorf("%s", message))
 	}
+	// The Gateway of the tenant has the listener of the service.
+	gatewayName := ""
+	if tenantGatewayManaged(ne, tenant) && r.GatewayComponent != nil {
+		gatewayName = tenant.Spec.Gateway.EffectiveName()
+	}
 	tenant.Status.ServicesStatus.VulnerabilityManagement = &neteye.NetEyeServiceStatus{ResolvedImage: components.VulnerabilityManagementImage}
 	outcome := r.VulnerabilityManagementComponent.Ensure(ctx, vulnerabilitymanagement.Inputs{
 		Namespace:         tenant.Namespace,
@@ -513,8 +518,7 @@ func (r *NetEyeTenantReconciler) reconcileVulnerabilityManagement(ctx context.Co
 		Image:             components.VulnerabilityManagementImage,
 		IdentityHostname:  ne.Spec.Identity.Hostname,
 		KeycloakNamespace: ne.Namespace,
-		// The Gateway of the tenant has the listener of the service.
-		ManagedGateway: ne.Spec.Gateway.EffectiveManaged() && r.GatewayComponent != nil,
+		GatewayName:       gatewayName,
 	}, owner)
 	switch outcome.Phase {
 	case vulnerabilitymanagement.PhaseReady:
