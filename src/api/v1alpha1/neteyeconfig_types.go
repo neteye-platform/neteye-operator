@@ -461,12 +461,12 @@ func (s *NetEyeGatewaySpec) EffectiveManaged() bool {
 // must also reach its release branch, since users upgrade from there.
 var netEyeVersionMap = map[string]NetEyeComponents{
 	"4.51": {
-		KeycloakImage:                "ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9",
-		OTelCollectorImage:           "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea",
-		EDOTGatewayImage:             "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1",
-		GuacamoleImage:               "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
-		GuacdImage:                   "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
-		VulnerabilityManagementImage: "ghcr.io/neteye-platform/vulnerability-management:0.1.0",
+		KeycloakImage:      "ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9",
+		OTelCollectorImage: "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea",
+		EDOTGatewayImage:   "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1",
+		GuacamoleImage:     "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
+		GuacdImage:         "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
+		// No vulnerability management: the module starts with 4.52.
 	},
 	// The current NetEye line: Renovate updates only the images below.
 	"4.52": {
@@ -543,12 +543,15 @@ type RelatedImage struct {
 }
 
 // RelatedImages returns the operand images of every supported NetEye line,
-// ordered by line.
+// ordered by line. An operand that a line does not ship has no entry.
 func RelatedImages() []RelatedImage {
 	var images []RelatedImage
 	for _, version := range SupportedVersions() {
 		c := netEyeVersionMap[version]
 		for _, operand := range operandImages {
+			if *operand.image(&c) == "" {
+				continue
+			}
 			images = append(images, RelatedImage{
 				Name:    operand.name + "-" + strings.ReplaceAll(version, ".", "-"),
 				EnvName: RelatedImageEnv(operand.env, version),

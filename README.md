@@ -172,6 +172,8 @@ spec:
   security does not apply to superusers. The egress policy opens the host and
   port of `spec.database`, and the pods restart when one of the Secrets
   changes.
+- **NetEye 4.52 and later.** The 4.51 line ships no image of the module, and
+  the operator refuses a tenant on 4.51 that enables it.
 - **Image.** From the release data of the NetEye line, like the other operands;
   `RELATED_IMAGE_VULNERABILITY_MANAGEMENT_<line>` (for example `_4_52`)
   overrides it.

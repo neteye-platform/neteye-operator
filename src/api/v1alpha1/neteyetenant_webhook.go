@@ -110,13 +110,17 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 }
 
 // ValidateVulnerabilityManagement enforces that an enabled vulnerability
-// management module has the database of the tenant and names the Secrets with
-// its credentials.
+// management module runs on a NetEye line that ships it, has the database of
+// the tenant and names the Secrets with its credentials.
 func ValidateVulnerabilityManagement(tenant *NetEyeTenant) field.ErrorList {
 	if !tenant.Spec.VulnerabilityManagementEnabled() {
 		return nil
 	}
 	var errors field.ErrorList
+	if images, ok := ComponentsForVersion(tenant.Spec.Version); ok && images.VulnerabilityManagementImage == "" {
+		errors = append(errors, field.Forbidden(field.NewPath("spec", "vulnerabilityManagement", "enabled"),
+			fmt.Sprintf("NetEye %s does not ship the vulnerability management module", tenant.Spec.Version)))
+	}
 	if tenant.Spec.Database == nil {
 		return append(errors, field.Required(field.NewPath("spec", "database"), "vulnerabilityManagement needs database"))
 	}

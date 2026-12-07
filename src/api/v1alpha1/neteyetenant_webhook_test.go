@@ -381,3 +381,20 @@ func TestNetEyeTenantValidatorChecksTheDatabaseOfTheVulnerabilityManagement(t *t
 		})
 	}
 }
+
+func TestNetEyeTenantValidatorRefusesTheVulnerabilityManagementOnALineWithoutIt(t *testing.T) {
+	secret := &NetEyeSecretKeySelector{Name: "vm-db", Key: "value"}
+	for version, wantRefused := range map[string]bool{PreviousNetEyeVersion: true, CurrentNetEyeVersion: false} {
+		tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+		tenant.Spec.Version = version
+		tenant.Spec.Database = &TenantDatabaseSpec{Type: TenantDatabaseExternal, External: &TenantExternalDatabaseSpec{Host: "db.example.com", CASecret: NetEyeSecretKeySelector{Name: "db-ca", Key: "ca.crt"}}}
+		tenant.Spec.VulnerabilityManagement = &NetEyeVulnerabilityManagementSpec{Enabled: true, DBConnection: &VulnerabilityManagementDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}}
+		errors := ValidateVulnerabilityManagement(tenant)
+		if refused := len(errors) > 0; refused != wantRefused {
+			t.Errorf("NetEye %s: errors = %v, want refused = %v", version, errors, wantRefused)
+		}
+		if wantRefused && !strings.Contains(errors.ToAggregate().Error(), "does not ship") {
+			t.Errorf("NetEye %s: error %v should say the line does not ship the module", version, errors)
+		}
+	}
+}
