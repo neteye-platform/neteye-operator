@@ -89,7 +89,10 @@ type NetEyeTenantReconciler struct {
 	// tenant. When nil, the component is reported as disabled.
 	RDPComponent *alyvix.RDPComponent
 	// VulnerabilityManagementComponent reconciles the vulnerability management
-	// service of a tenant. When nil, the component is reported as disabled.
+	// service of a tenant. When nil, the component is reported as disabled, as
+	// the RDP access is, so that it does not hold the tenant back; the message
+	// tells when the tenant enables the module all the same. Only tests leave it
+	// nil.
 	VulnerabilityManagementComponent *vulnerabilitymanagement.Component
 	// GatewayComponent reconciles the Gateway of a tenant. When nil, the
 	// tenant has no Gateway.
@@ -484,11 +487,16 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 func (r *NetEyeTenantReconciler) reconcileVulnerabilityManagement(ctx context.Context, tenant *neteye.NetEyeTenant) (componentResult, error) {
 	id := tenantVulnerabilityManagementComponentID
 	owner := resources.OwnerReference(neteye.GroupVersion.String(), "NetEyeTenant", tenant)
-	if !tenant.Spec.VulnerabilityManagementEnabled() || r.VulnerabilityManagementComponent == nil {
-		if r.VulnerabilityManagementComponent != nil {
-			if err := r.VulnerabilityManagementComponent.Delete(ctx, tenant.Namespace, owner); err != nil {
-				return degradedResult(id, "DeleteFailed", fmt.Sprintf("failed to remove the vulnerability management service: %v", err), r.failureRequeue(), err)
-			}
+	if r.VulnerabilityManagementComponent == nil {
+		message := "The vulnerability management feature module is not enabled for the tenant"
+		if tenant.Spec.VulnerabilityManagementEnabled() {
+			message = "The tenant enables the vulnerability management feature module, but this operator does not run it"
+		}
+		return readyResult(id, vulnerabilityManagementDisabledReason, message)
+	}
+	if !tenant.Spec.VulnerabilityManagementEnabled() {
+		if err := r.VulnerabilityManagementComponent.Delete(ctx, tenant.Namespace, owner); err != nil {
+			return degradedResult(id, "DeleteFailed", fmt.Sprintf("failed to remove the vulnerability management service: %v", err), r.failureRequeue(), err)
 		}
 		return readyResult(id, vulnerabilityManagementDisabledReason, "The vulnerability management feature module is not enabled for the tenant")
 	}
@@ -503,6 +511,16 @@ func (r *NetEyeTenantReconciler) reconcileVulnerabilityManagement(ctx context.Co
 	if !ok {
 		message := fmt.Sprintf("unsupported NetEye version '%s'; supported versions are: %v", ne.Spec.Version, neteye.SupportedVersions())
 		return degradedResult(id, "UnsupportedVersion", message, r.failureRequeue(), fmt.Errorf("%s", message))
+	}
+	// The image follows the version of the NetEye resource, while the webhook
+	// checks spec.version of the tenant: the two differ during an upgrade, and
+	// a NetEye line without the module must not leave the tenant waiting.
+	if components.VulnerabilityManagementImage == "" {
+		message := fmt.Sprintf("NetEye %s, the version of the NetEye resource, does not ship the vulnerability management module", ne.Spec.Version)
+		return degradedResult(id, vulnerabilitymanagement.ReasonInvalidConfiguration, message, r.failureRequeue(), fmt.Errorf("%s", message))
+	}
+	if message := vulnerabilityManagementDatabaseProblem(tenant); message != "" {
+		return degradedResult(id, vulnerabilitymanagement.ReasonInvalidConfiguration, message, r.failureRequeue(), fmt.Errorf("%s", message))
 	}
 	// The Gateway of the tenant has the listener of the service.
 	gatewayName := ""
@@ -538,6 +556,19 @@ func vulnerabilityManagementDatabase(tenant *neteye.NetEyeTenant) vulnerabilitym
 	}
 	external := database.External
 	return vulnerabilitymanagement.Database{Host: external.Host, Port: external.EffectivePort(), CASecret: external.CASecret}
+}
+
+// vulnerabilityManagementDatabaseProblem tells what the module misses of the
+// database of the tenant, or is empty when the database is usable. The webhook
+// refuses both cases; this reports a tenant that bypassed it.
+func vulnerabilityManagementDatabaseProblem(tenant *neteye.NetEyeTenant) string {
+	switch {
+	case tenant.Spec.Database == nil:
+		return "the module needs the database of the tenant: spec.database is not set"
+	case tenant.Spec.Database.External == nil:
+		return fmt.Sprintf("the module needs an External database: spec.database.external is not set (type %q)", tenant.Spec.Database.Type)
+	}
+	return ""
 }
 
 func caBundleRefForTenant(tenant *neteye.NetEyeTenant) resources.CABundleRef {
