@@ -847,7 +847,9 @@ func (r *NetEyeTenantReconciler) reconciliationRequeue() time.Duration {
 // cluster without the Gateway API can still start the controller; their status
 // is read again at the next requeue.
 // It also watches the admission policies of the tenant namespaces and their
-// bindings, so the readiness of every tenant follows their state at once.
+// bindings, so the readiness of every tenant follows their state at once, and
+// the Secrets that the vulnerability management service reads, so that its
+// pods restart as soon as one of them changes.
 func (r *NetEyeTenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	networkPolicy := &unstructured.Unstructured{}
 	networkPolicy.SetGroupVersionKind(resources.NetworkPolicyGVK())
@@ -865,6 +867,7 @@ func (r *NetEyeTenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(tenantForNamespace)).
 		Watches(&neteye.NetEyeProcedureGate{}, handler.EnqueueRequestsFromMapFunc(tenantForProcedureGate)).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.tenantForSecret)).
 		Watches(&neteye.NetEye{}, handler.EnqueueRequestsFromMapFunc(r.allTenants), builder.WithPredicates(predicate.Or(netEyeCurrentVersionChanged, reconcileOnSpecOrDeletionChange))).
 		Watches(admissionPolicy, handler.EnqueueRequestsFromMapFunc(r.allTenants), onlyTheTenantPolicies).
 		Watches(admissionPolicyBinding, handler.EnqueueRequestsFromMapFunc(r.allTenants), onlyTheTenantPolicies).
@@ -893,6 +896,40 @@ func tenantForNamespace(_ context.Context, namespace client.Object) []reconcile.
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: namespace.GetName(), Name: namespace.GetName()}}}
+}
+
+// tenantForSecret maps a Secret of a tenant namespace to the tenant when the
+// vulnerability management service of the tenant reads it: the database
+// credentials and the CA of the database. The pods of the service restart
+// when one of them changes.
+func (r *NetEyeTenantReconciler) tenantForSecret(ctx context.Context, secret client.Object) []reconcile.Request {
+	if !tenantNamePattern.MatchString(secret.GetNamespace()) {
+		return nil
+	}
+	key := types.NamespacedName{Namespace: secret.GetNamespace(), Name: secret.GetNamespace()}
+	tenant := &neteye.NetEyeTenant{}
+	if err := r.Get(ctx, key, tenant); err != nil {
+		if !apierrors.IsNotFound(err) {
+			ctrl.LoggerFrom(ctx).Error(err, "get the NetEyeTenant of a changed Secret", "secret", client.ObjectKeyFromObject(secret))
+		}
+		return nil
+	}
+	for _, name := range vulnerabilityManagementSecrets(tenant) {
+		if name == secret.GetName() {
+			return []reconcile.Request{{NamespacedName: key}}
+		}
+	}
+	return nil
+}
+
+// vulnerabilityManagementSecrets names the Secrets of the tenant namespace that
+// the vulnerability management service reads while the tenant enables it.
+func vulnerabilityManagementSecrets(tenant *neteye.NetEyeTenant) []string {
+	if !tenant.Spec.VulnerabilityManagementEnabled() {
+		return nil
+	}
+	username, password := tenant.Spec.VulnerabilityManagement.DBCredentials()
+	return []string{username.Name, password.Name, vulnerabilityManagementDatabase(tenant).CASecret.Name}
 }
 
 // tenantForProcedureGate maps a procedure gate to the tenant of its namespace.
