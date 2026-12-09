@@ -471,7 +471,7 @@ spec:
                 - name: RELATED_IMAGE_GUACD_4_52
                   value: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
                 - name: RELATED_IMAGE_VULNERABILITY_MANAGEMENT_4_52
-                  value: ghcr.io/neteye-platform/vulnerability-management:0.1.0
+                  value: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
                 image: ghcr.io/neteye-platform/neteye-operator:0.5.0
                 imagePullPolicy: Always
                 name: manager
@@ -575,7 +575,7 @@ spec:
     name: neteye-guacamole-4-52
   - image: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
     name: neteye-guacd-4-52
-  - image: ghcr.io/neteye-platform/vulnerability-management:0.1.0
+  - image: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
     name: neteye-vulnerability-management-4-52
   version: 0.5.0
   webhookdefinitions:
