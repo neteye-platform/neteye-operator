@@ -436,9 +436,9 @@ func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, ten
 		return degradedResult(classisServerComponentID, "InvalidSpec", err.Error(), r.failureRequeue(), err)
 	}
 	owner := resources.OwnerReference(neteye.GroupVersion.String(), "NetEyeTenant", tenant)
-	images, err := r.tenantImages(ctx)
+	images, err := tenantImages(tenant)
 	if err != nil {
-		return r.imagesResult(classisServerComponentID, err)
+		return degradedResult(classisServerComponentID, "ImagesUnresolved", err.Error(), r.failureRequeue(), err)
 	}
 	if err := r.ensureGeneratedAdminSecrets(ctx, tenant); err != nil {
 		return degradedResult(classisServerComponentID, "AdminSecretFailed", err.Error(), r.failureRequeue(), err)
