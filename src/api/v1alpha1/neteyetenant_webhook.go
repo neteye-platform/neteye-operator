@@ -38,8 +38,9 @@ func SetupNetEyeTenantWebhookWithManager(mgr ctrl.Manager) error {
 // NetEyeTenantValidator validates the NetEyeTenant rules that the CRD schema
 // cannot express: the version transitions, the namespace of a tenant, a
 // display name that is unique among tenants, the addresses that the
-// Gateway of the tenant asks for, which no other Gateway asks for, and the
-// rules of spec.database. The CRD validates everything that depends on one
+// Gateway of the tenant asks for, which no other Gateway asks for, the rules
+// of spec.database, and the database of the Classis Server, which depends on
+// several fields of the spec. The CRD validates everything that depends on one
 // field only.
 type NetEyeTenantValidator struct {
 	reader client.Reader
@@ -52,6 +53,7 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 		errors = append(errors, err)
 	}
 	errors = append(errors, validateDatabase(nil, obj)...)
+	errors = append(errors, ValidateClassisServer(obj)...)
 	if len(errors) == 0 {
 		checks, err := v.validateNotNewerThanNetEye(ctx, obj)
 		if err != nil {
@@ -72,15 +74,17 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 
 // ValidateUpdate validates NetEyeTenant resources on update. The name and the
 // namespace of a resource never change. The version follows the rules of the
-// NetEye resource, the database keeps its type and is never removed, and a
-// new display name, or a new address that the Gateway asks for, must be
-// unique. An update of a tenant that is being deleted, such as the removal of
-// its finalizer, is always accepted.
+// NetEye resource, the database keeps its type and is never removed, the
+// database of the Classis Server is checked again, and a new display name, or
+// a new address that the Gateway asks for, must be unique. An update of a
+// tenant that is being deleted, such as the removal of its finalizer, is
+// always accepted.
 func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *NetEyeTenant) (admission.Warnings, error) {
 	if !newObj.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
 	errors := validateDatabase(oldObj, newObj)
+	errors = append(errors, ValidateClassisServer(newObj)...)
 	if err := validateVersionOnUpdate(oldObj.Spec.Version, newObj.Spec.Version); err != nil {
 		errors = append(errors, err)
 	} else if oldObj.Spec.Version != newObj.Spec.Version {
@@ -105,6 +109,31 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 		errors = append(errors, checks...)
 	}
 	return nil, tenantInvalid(newObj, errors)
+}
+
+// ValidateClassisServer enforces that a Classis Server has the database of the
+// tenant, and that dbConnection names its credentials on an External database.
+func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
+	server := tenant.Spec.ClassisServer
+	if server == nil {
+		return nil
+	}
+	database := tenant.Spec.Database
+	if database == nil {
+		return field.ErrorList{field.Required(field.NewPath("spec", "database"), "classisServer needs database")}
+	}
+	var errors field.ErrorList
+	connection := server.DBConnection
+	path := field.NewPath("spec", "classisServer", "dbConnection")
+	if database.Type == TenantDatabaseExternal {
+		if connection == nil || connection.UsernameSecret == nil {
+			errors = append(errors, field.Required(path.Child("usernameSecret"), "required when spec.database.type is External"))
+		}
+		if connection == nil || connection.PasswordSecret == nil {
+			errors = append(errors, field.Required(path.Child("passwordSecret"), "required when spec.database.type is External"))
+		}
+	}
+	return errors
 }
 
 // validateDatabase enforces the rules of spec.database that span its fields:

@@ -30,6 +30,9 @@
   path: /spec/install/spec/deployments/0/spec/template/spec/containers/0/env/-
   value: {name: RELATED_IMAGE_GUACD_4_52, value: "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f"}
 - op: add
+  path: /spec/install/spec/deployments/0/spec/template/spec/containers/0/env/-
+  value: {name: RELATED_IMAGE_CLASSIS_SERVER_4_52, value: "ghcr.io/neteye-platform/classis-server:0.3.0@sha256:8eeeae3351c007737233d1f5aaa836d972213c0188143e1f11c97fa4654ca290"}
+- op: add
   path: /spec/relatedImages
   value:
     - {name: neteye-keycloak-4-51, image: "ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9"}
@@ -42,3 +45,4 @@
     - {name: neteye-edot-gateway-4-52, image: "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1"}
     - {name: neteye-guacamole-4-52, image: "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40"}
     - {name: neteye-guacd-4-52, image: "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f"}
+    - {name: neteye-classis-server-4-52, image: "ghcr.io/neteye-platform/classis-server:0.3.0@sha256:8eeeae3351c007737233d1f5aaa836d972213c0188143e1f11c97fa4654ca290"}

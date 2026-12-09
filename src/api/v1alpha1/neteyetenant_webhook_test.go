@@ -253,6 +253,56 @@ func TestNetEyeTenantSpecDefaults(t *testing.T) {
 	}
 }
 
+// The rules that tie the Classis Server to the database of the tenant live in
+// the webhook: OLM refuses a CRD upgrade that adds them to spec as CEL.
+func TestNetEyeTenantValidatorChecksTheDatabaseOfTheClassisServer(t *testing.T) {
+	secret := &NetEyeSecretKeySelector{Name: "classis-db", Key: "password"}
+	external := externalTestDatabase()
+	cases := []struct {
+		name       string
+		database   *TenantDatabaseSpec
+		connection *ClassisServerDBConnectionSpec
+		want       []string
+	}{
+		{name: "no database", connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}, want: []string{"classisServer needs database"}},
+		{name: "external without credentials", database: external, want: []string{"usernameSecret", "passwordSecret"}},
+		{name: "external without a password", database: external, connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret}, want: []string{"passwordSecret"}},
+		{name: "external with credentials", database: external, connection: &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}},
+		{name: "external with its database name", database: external, connection: &ClassisServerDBConnectionSpec{DBName: "classis_lab", UsernameSecret: secret, PasswordSecret: secret}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+			tenant.Spec.Database = tc.database
+			tenant.Spec.ClassisServer = &NetEyeClassisServerSpec{DBConnection: tc.connection}
+			_, created := tenantValidator(t).ValidateCreate(context.Background(), tenant)
+			_, updated := tenantValidator(t).ValidateUpdate(context.Background(), tenant.DeepCopy(), tenant)
+			for verb, err := range map[string]error{"create": created, "update": updated} {
+				if len(tc.want) == 0 && err != nil {
+					t.Errorf("%s: valid tenant rejected: %v", verb, err)
+				}
+				for _, want := range tc.want {
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("%s: error = %v, want %q", verb, err, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A tenant that is being deleted is accepted whatever its spec, so that its
+// finalizer can be removed.
+func TestNetEyeTenantValidatorAcceptsAnInvalidTenantBeingDeleted(t *testing.T) {
+	tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+	tenant.Spec.ClassisServer = &NetEyeClassisServerSpec{}
+	now := metav1.Now()
+	tenant.DeletionTimestamp = &now
+	if _, err := tenantValidator(t).ValidateUpdate(context.Background(), tenant.DeepCopy(), tenant); err != nil {
+		t.Fatalf("tenant being deleted rejected: %v", err)
+	}
+}
+
 func externalTestDatabase() *TenantDatabaseSpec {
 	return &TenantDatabaseSpec{Type: TenantDatabaseExternal, External: &TenantExternalDatabaseSpec{Host: "pg.example.com", CASecret: NetEyeSecretKeySelector{Name: "pg-ca", Key: "ca.crt"}}}
 }
