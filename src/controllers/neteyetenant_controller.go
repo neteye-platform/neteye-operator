@@ -480,10 +480,12 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 
 // reconcileVulnerabilityManagement deploys the vulnerability management service
 // in the tenant namespace while the tenant enables the module, and removes it
-// otherwise. The image comes from the NetEye version of the NetEye resource, and
-// the identity hostname and the namespace of Keycloak from the resource too.
-// The route attaches to the listener of the service on the Gateway of the
-// tenant.
+// otherwise. The service runs in the tenant namespace, so its image comes from
+// spec.version of the tenant, not from the version of the NetEye resource: a
+// tenant install does not wait for the NetEye resource, and the two differ
+// until both complete an upgrade. The identity hostname and the namespace of
+// Keycloak come from the NetEye resource. The route attaches to the listener of
+// the service on the Gateway of the tenant.
 func (r *NetEyeTenantReconciler) reconcileVulnerabilityManagement(ctx context.Context, tenant *neteye.NetEyeTenant) (componentResult, error) {
 	id := tenantVulnerabilityManagementComponentID
 	owner := resources.OwnerReference(neteye.GroupVersion.String(), "NetEyeTenant", tenant)
@@ -505,18 +507,17 @@ func (r *NetEyeTenantReconciler) reconcileVulnerabilityManagement(ctx context.Co
 		return degradedResult(id, "NetEyeUnavailable", fmt.Sprintf("failed to read the NetEye resource: %v", err), r.failureRequeue(), err)
 	}
 	if ne == nil {
-		return progressingResult(id, "WaitingForNetEye", fmt.Sprintf("waiting for the NetEye resource in namespace %q, which selects the image, the identity service and the Gateway", neteye.NetEyeNamespace), r.progressingRequeue())
+		return progressingResult(id, "WaitingForNetEye", fmt.Sprintf("waiting for the NetEye resource in namespace %q, which selects the identity service and the Gateway", neteye.NetEyeNamespace), r.progressingRequeue())
 	}
-	components, ok := neteye.ComponentsForVersion(ne.Spec.Version)
+	components, ok := neteye.ComponentsForVersion(tenant.Spec.Version)
 	if !ok {
-		message := fmt.Sprintf("unsupported NetEye version '%s'; supported versions are: %v", ne.Spec.Version, neteye.SupportedVersions())
+		message := fmt.Sprintf("unsupported NetEye version '%s' of the tenant; supported versions are: %v", tenant.Spec.Version, neteye.SupportedVersions())
 		return degradedResult(id, "UnsupportedVersion", message, r.failureRequeue(), fmt.Errorf("%s", message))
 	}
-	// The image follows the version of the NetEye resource, while the webhook
-	// checks spec.version of the tenant: the two differ during an upgrade, and
-	// a NetEye line without the module must not leave the tenant waiting.
+	// The webhook refuses to enable the module on a NetEye line that does not
+	// ship it; this keeps a tenant that bypassed the webhook from waiting.
 	if components.VulnerabilityManagementImage == "" {
-		message := fmt.Sprintf("NetEye %s, the version of the NetEye resource, does not ship the vulnerability management module", ne.Spec.Version)
+		message := fmt.Sprintf("NetEye %s, the version of the tenant, does not ship the vulnerability management module", tenant.Spec.Version)
 		return degradedResult(id, vulnerabilitymanagement.ReasonInvalidConfiguration, message, r.failureRequeue(), fmt.Errorf("%s", message))
 	}
 	if message := vulnerabilityManagementDatabaseProblem(tenant); message != "" {
