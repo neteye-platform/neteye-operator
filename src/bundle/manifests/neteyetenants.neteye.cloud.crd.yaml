@@ -141,7 +141,8 @@ spec:
                       tenant matches the same value, so that the two cannot disagree. Empty
                       serves the Agent plane at the root. It is empty, or starts with a slash,
                       has no empty segment and no trailing slash, and its segments hold only
-                      letters, digits, `-`, `.`, `_` and `~`.
+                      letters, digits, `-`, `.`, `_` and `~`. Once set, it cannot change or be
+                      removed, because the hosts that enrolled keep the base URL they were given.
                     maxLength: 253
                     type: string
                   dbConnection:

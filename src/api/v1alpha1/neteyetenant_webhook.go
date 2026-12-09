@@ -85,6 +85,7 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 	}
 	errors := validateDatabase(oldObj, newObj)
 	errors = append(errors, ValidateClassisServer(newObj)...)
+	errors = append(errors, validateClassisServerBasePathImmutable(oldObj, newObj)...)
 	if err := validateVersionOnUpdate(oldObj.Spec.Version, newObj.Spec.Version); err != nil {
 		errors = append(errors, err)
 	} else if oldObj.Spec.Version != newObj.Spec.Version {
@@ -164,6 +165,22 @@ func ValidateClassisServerBasePath(path string) string {
 }
 
 const invalidClassisBasePath = "must be empty, or start with `/`, have no empty segment and no trailing `/`, and hold only letters, digits, `-`, `.`, `_` and `~` in its segments"
+
+// validateClassisServerBasePathImmutable refuses a change or the removal of
+// spec.classisServer.basePath once it is set: the hosts that enrolled keep the
+// base URL they were given, so a new value would cut them all off. Like the
+// rules of spec.database, it is not a CEL rule because OLM refuses a CRD
+// upgrade that changes one.
+func validateClassisServerBasePathImmutable(oldObj, newObj *NetEyeTenant) field.ErrorList {
+	if oldObj.Spec.ClassisServer == nil || oldObj.Spec.ClassisServer.BasePath == "" {
+		return nil
+	}
+	var current string
+	if newObj.Spec.ClassisServer != nil {
+		current = newObj.Spec.ClassisServer.BasePath
+	}
+	return apivalidation.ValidateImmutableField(current, oldObj.Spec.ClassisServer.BasePath, field.NewPath("spec", "classisServer", "basePath"))
+}
 
 // validateDatabase enforces the rules of spec.database that span its fields:
 // the member of its type is set, the host of an external database is a DNS

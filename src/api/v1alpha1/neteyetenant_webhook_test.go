@@ -393,6 +393,42 @@ func TestNetEyeTenantValidatorKeepsTheDatabaseOfTheTenant(t *testing.T) {
 	}
 }
 
+// Once set, the basePath cannot change or be removed, because the hosts that
+// enrolled keep their base URL; setting it the first time is allowed.
+func TestNetEyeTenantValidatorKeepsTheBasePathOfTheClassisServer(t *testing.T) {
+	tenantWith := func(server *NetEyeClassisServerSpec) *NetEyeTenant {
+		tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+		tenant.Spec.Database = externalTestDatabase()
+		if server != nil {
+			secret := &NetEyeSecretKeySelector{Name: "classis-db", Key: "password"}
+			server.DBConnection = &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}
+		}
+		tenant.Spec.ClassisServer = server
+		return tenant
+	}
+	v := tenantValidator(t)
+	set := tenantWith(&NetEyeClassisServerSpec{BasePath: "/classis"})
+	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
+		"setting it the first time": {tenantWith(&NetEyeClassisServerSpec{}), set},
+		"keeping it":                {set, set.DeepCopy()},
+		"keeping it empty":          {tenantWith(&NetEyeClassisServerSpec{}), tenantWith(&NetEyeClassisServerSpec{})},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	for name, next := range map[string]*NetEyeTenant{
+		"changing it":                 tenantWith(&NetEyeClassisServerSpec{BasePath: "/fleet"}),
+		"emptying it":                 tenantWith(&NetEyeClassisServerSpec{}),
+		"removing the Classis Server": tenantWith(nil),
+	} {
+		_, err := v.ValidateUpdate(context.Background(), set, next)
+		if err == nil || !strings.Contains(err.Error(), "spec.classisServer.basePath") {
+			t.Errorf("%s: error = %v, want one naming spec.classisServer.basePath", name, err)
+		}
+	}
+}
+
 // The webhook refuses a basePath the Classis Server would refuse at startup,
 // and names the field.
 func TestNetEyeTenantValidatorChecksTheBasePathOfTheClassisServer(t *testing.T) {
