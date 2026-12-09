@@ -365,6 +365,9 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 			if err := r.RDPComponent.Delete(ctx, tenant.Namespace, owner); err != nil {
 				return degradedResult(tenantAlyvixRDPComponentID, "DeleteFailed", fmt.Sprintf("failed to remove the RDP access: %v", err), r.failureRequeue(), err)
 			}
+			if _, err := resources.EnsureProxySecret(ctx, r.Client, tenant.Namespace, nil, nil, owner); err != nil {
+				return degradedResult(tenantAlyvixRDPComponentID, "DeleteFailed", fmt.Sprintf("failed to remove the proxy Secret: %v", err), r.failureRequeue(), err)
+			}
 		}
 		return readyResult(tenantAlyvixRDPComponentID, "Disabled", "The Alyvix feature module is not enabled for the tenant")
 	}
@@ -380,6 +383,13 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 		message := fmt.Sprintf("unsupported NetEye version '%s'; supported versions are: %v", ne.Spec.Version, neteye.SupportedVersions())
 		return degradedResult(tenantAlyvixRDPComponentID, "UnsupportedVersion", message, r.failureRequeue(), fmt.Errorf("%s", message))
 	}
+	proxy, proxyMessage, err := ensureNamespaceProxy(ctx, r.Client, ne, tenant.Namespace, tenantNoProxy(ne, tenant.Namespace), owner)
+	if err != nil {
+		return degradedResult(tenantAlyvixRDPComponentID, "ProxyFailed", fmt.Sprintf("failed to set up the proxy: %v", err), r.failureRequeue(), err)
+	}
+	if proxyMessage != "" {
+		return progressingResult(tenantAlyvixRDPComponentID, "WaitingForProxy", proxyMessage, r.progressingRequeue())
+	}
 	outcome := r.RDPComponent.Ensure(ctx, alyvix.RDPInputs{
 		Namespace:      tenant.Namespace,
 		GuacamoleImage: components.GuacamoleImage,
@@ -388,6 +398,7 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 		CABundle:       caBundleRefForTenant(tenant),
 		// The Gateway of the tenant has the listener of the RDP access.
 		ManagedGateway: ne.Spec.Gateway.EffectiveManaged() && r.GatewayComponent != nil,
+		Proxy:          proxy,
 	}, owner)
 	switch outcome.Phase {
 	case alyvix.PhaseReady:

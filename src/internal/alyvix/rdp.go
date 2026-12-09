@@ -153,6 +153,9 @@ type RDPInputs struct {
 	// tenant, which has the listener of the RDP access: the route attaches to
 	// it. Otherwise the operator creates no route.
 	ManagedGateway bool
+	// Proxy is the proxy of the tenant namespace, which every RDP workload
+	// uses. The zero value is no proxy.
+	Proxy resources.Proxy
 }
 
 // Hostname returns the hostname of the RDP access of a tenant namespace:
@@ -186,9 +189,9 @@ func (c *RDPComponent) Ensure(ctx context.Context, in RDPInputs, owner metav1.Ow
 		spec map[string]any
 	}{
 		{GuacamoleIngressPolicyName, guacamoleIngressPolicy()},
-		{GuacamoleEgressPolicyName, guacamoleEgressPolicy()},
+		{GuacamoleEgressPolicyName, in.Proxy.WithEgressRule(guacamoleEgressPolicy())},
 		{GuacdIngressPolicyName, guacdIngressPolicy()},
-		{GuacdEgressPolicyName, guacdEgressPolicy(ports)},
+		{GuacdEgressPolicyName, in.Proxy.WithEgressRule(guacdEgressPolicy(ports))},
 	} {
 		if err := resources.EnsureNetworkPolicy(ctx, c.client, in.Namespace, policy.name, policy.spec, owner); err != nil {
 			return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply network policy %s: %w", policy.name, err))
@@ -198,13 +201,13 @@ func (c *RDPComponent) Ensure(ctx context.Context, in RDPInputs, owner metav1.Ow
 	if outcome != nil {
 		return *outcome
 	}
-	if err := resources.EnsureDeployment(ctx, c.client, guacdDeployment(in.Namespace, in.GuacdImage, in.CABundle), owner); err != nil {
+	if err := resources.EnsureDeployment(ctx, c.client, in.Proxy.ApplyToDeployment(guacdDeployment(in.Namespace, in.GuacdImage, in.CABundle)), owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply Deployment %s: %w", GuacdName, err))
 	}
 	if err := resources.EnsureService(ctx, c.client, service(in.Namespace, GuacdName, "guacd", GuacdPort), owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply Service %s: %w", GuacdName, err))
 	}
-	if err := resources.EnsureDeployment(ctx, c.client, guacamoleDeployment(in.Namespace, in.GuacamoleImage, keyVersion), owner); err != nil {
+	if err := resources.EnsureDeployment(ctx, c.client, in.Proxy.ApplyToDeployment(guacamoleDeployment(in.Namespace, in.GuacamoleImage, keyVersion)), owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", fmt.Errorf("apply Deployment %s: %w", GuacamoleName, err))
 	}
 	if err := resources.EnsureService(ctx, c.client, service(in.Namespace, GuacamoleName, "http", GuacamolePort), owner); err != nil {

@@ -55,6 +55,9 @@ func (v *NetEyeValidator) ValidateCreate(ctx context.Context, obj *NetEye) (admi
 	if err := validateGateway(obj); err != nil {
 		return nil, err
 	}
+	if err := validateProxy(obj); err != nil {
+		return nil, err
+	}
 	if err := validateVersionOnCreate(obj.Spec.Version); err != nil {
 		return nil, invalidVersionError(obj, err)
 	}
@@ -73,6 +76,9 @@ func (v *NetEyeValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *Ne
 		return nil, err
 	}
 	if err := validateGateway(newObj); err != nil {
+		return nil, err
+	}
+	if err := validateProxy(newObj); err != nil {
 		return nil, err
 	}
 	if err := validateVersionOnUpdate(oldObj.Spec.Version, newObj.Spec.Version); err != nil {
@@ -282,6 +288,77 @@ func validateCollectorReferenceOverrides(path *field.Path, config *NetEyeOtelCol
 	}
 	errors = append(errors, validateAPIKeySecret(path.Child("apiKeySecret"), config.APIKeySecret)...)
 	return errors
+}
+
+// validateProxy checks the proxy: the workloads get its URLs as they are, and
+// its addresses become ipBlocks of NetworkPolicies.
+func validateProxy(neteye *NetEye) error {
+	proxy := neteye.Spec.Proxy
+	if proxy == nil {
+		return nil
+	}
+	path := field.NewPath("spec", "proxy")
+	var errors field.ErrorList
+	if proxy.HTTPProxy == "" && proxy.HTTPSProxy == "" {
+		errors = append(errors, field.Required(path, "at least one of httpProxy and httpsProxy is required"))
+	}
+	if proxy.HTTPProxy != "" {
+		if err := validateProxyURL(path.Child("httpProxy"), proxy.HTTPProxy); err != nil {
+			errors = append(errors, err)
+		}
+	}
+	if proxy.HTTPSProxy != "" {
+		if err := validateProxyURL(path.Child("httpsProxy"), proxy.HTTPSProxy); err != nil {
+			errors = append(errors, err)
+		}
+	}
+	if len(proxy.Addresses) == 0 {
+		errors = append(errors, field.Required(path.Child("addresses"), "the egress NetworkPolicies need the IP addresses of the proxy"))
+	}
+	for i, address := range proxy.Addresses {
+		if !isIPOrCIDR(address) {
+			errors = append(errors, field.Invalid(path.Child("addresses").Index(i), address, "must be an IP address or a CIDR"))
+		}
+	}
+	for i, entry := range proxy.NoProxy {
+		if entry == "" || entry != strings.TrimSpace(entry) || strings.ContainsAny(entry, ", \t") {
+			errors = append(errors, field.Invalid(path.Child("noProxy").Index(i), entry, "must be one non-empty hostname, domain, IP address or CIDR without spaces or commas"))
+		}
+	}
+	if name := proxy.CredentialsSecretName; name != "" {
+		if issues := validation.IsDNS1123Subdomain(name); len(issues) > 0 {
+			errors = append(errors, field.Invalid(path.Child("credentialsSecretName"), name, strings.Join(issues, ", ")))
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return apierrors.NewInvalid(GroupVersion.WithKind("NetEye").GroupKind(), neteye.Name, errors)
+}
+
+func validateProxyURL(path *field.Path, value string) *field.Error {
+	u, err := url.Parse(value)
+	if value != strings.TrimSpace(value) || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return field.Invalid(path, value, "must be an absolute http or https URL with a host")
+	}
+	if u.User != nil {
+		return field.Invalid(path, value, "must not carry credentials; set credentialsSecretName instead")
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return field.Invalid(path, value, "must not have a path, a query or a fragment")
+	}
+	if _, ok := proxyURLPort(value); !ok {
+		return field.Invalid(path, value, "must have a valid port")
+	}
+	return nil
+}
+
+func isIPOrCIDR(value string) bool {
+	if net.ParseIP(value) != nil {
+		return true
+	}
+	_, _, err := net.ParseCIDR(value)
+	return err == nil
 }
 
 func validateHTTPSURL(path *field.Path, value string) *field.Error {

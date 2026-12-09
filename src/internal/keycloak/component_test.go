@@ -530,3 +530,31 @@ func TestKeycloakPodDisruptionBudgetSelectsKeycloakPods(t *testing.T) {
 }
 
 var testCABundle = resources.CABundleRef{Name: "neteye-ca-bundle", Key: "ca-bundle.pem"}
+
+func TestWithKeycloakProxy(t *testing.T) {
+	identity := neteye.NetEyeIdentitySpec{Hostname: "h", PodExtraEnvVars: []neteye.NetEyeEnvVar{{Name: "KEEP", Value: "1"}}}
+	spec := keycloakInstanceSpec("img", testCABundle, "", identity)
+	if got := withKeycloakProxy(spec, resources.Proxy{}); !reflect.DeepEqual(got, keycloakInstanceSpec("img", testCABundle, "", identity)) {
+		t.Fatalf("no proxy changed the spec: %#v", got)
+	}
+	proxy, err := resources.EnsureProxySecret(context.Background(), fake.NewClientBuilder().WithScheme(internalAdminScheme(t)).Build(), WorkloadNamespace, &resources.ProxySettings{HTTPSProxy: "http://proxy:3128", Addresses: []string{"192.0.2.10"}, Ports: []int64{3128}}, nil, metav1.OwnerReference{APIVersion: "neteye.cloud/v1alpha1", Kind: "NetEye", Name: "n", UID: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec = withKeycloakProxy(keycloakInstanceSpec("img", testCABundle, "", identity), proxy)
+	env := spec["env"].([]any)
+	if env[0].(map[string]any)["name"] != "KEEP" || len(env) != 5 {
+		t.Fatalf("env = %#v, want KEEP and four proxy variables", env)
+	}
+	for _, entry := range env[1:] {
+		e := entry.(map[string]any)
+		secret, _ := e["secret"].(map[string]any)
+		if _, hasValue := e["value"]; hasValue || secret["name"] != resources.ProxySecretName || secret["key"] != e["name"] {
+			t.Errorf("env %v does not read the proxy Secret", e)
+		}
+	}
+	annotations := spec["unsupported"].(map[string]any)["podTemplate"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
+	if annotations[resources.ProxyVersionAnnotation] != proxy.Version {
+		t.Errorf("annotations = %#v, want the proxy version", annotations)
+	}
+}
