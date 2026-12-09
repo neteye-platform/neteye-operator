@@ -23,8 +23,8 @@ import (
 	"github.com/neteye-platform/neteye-operator/internal/resources"
 )
 
-// netEyeResource is the NetEye resource of the cluster, whose version selects
-// the images of the tenant components.
+// netEyeResource is the NetEye resource of the cluster, whose spec lists the
+// Package Signers that every Classis Server refuses.
 func netEyeResource() *neteye.NetEye {
 	return &neteye.NetEye{ObjectMeta: metav1.ObjectMeta{Namespace: "neteye-tenant-shared", Name: "neteye"}, Spec: neteye.NetEyeSpec{Version: neteye.CurrentNetEyeVersion}}
 }
@@ -304,13 +304,17 @@ func TestClassisServerTakesItsDatabaseCredentialsFromDBConnection(t *testing.T) 
 	}
 }
 
-// The image of the server is the one of the NetEye version, and the
-// RELATED_IMAGE_CLASSIS_SERVER variable of its line overrides it.
-func TestClassisServerImageFollowsTheNetEyeVersion(t *testing.T) {
+// The image of the server is the one of the tenant version, not of the NetEye
+// resource, and the RELATED_IMAGE_CLASSIS_SERVER variable of that line
+// overrides it. The NetEye resource is at the previous version, which has no
+// image of the server, so an image taken from it would be empty.
+func TestClassisServerImageFollowsTheTenantVersion(t *testing.T) {
 	for _, override := range []string{"", "registry.example/classis-server:dev"} {
 		t.Setenv(neteye.RelatedImageEnv(neteye.RelatedImageClassisServerEnv, neteye.CurrentNetEyeVersion), override)
 		tenant := classisServerTenant()
-		objects := append([]client.Object{plainNamespace(testTenant), tenant, netEyeResource()}, externalSecrets()...)
+		netEye := netEyeResource()
+		netEye.Spec.Version = neteye.PreviousNetEyeVersion
+		objects := append([]client.Object{plainNamespace(testTenant), tenant, netEye}, externalSecrets()...)
 		r, c := newTenantReconciler(t, objects...)
 		reconcileTenant(t, r)
 		deployment := &appsv1.Deployment{}
@@ -412,14 +416,20 @@ func TestRevokedPackageSignersAreTheUnionOfTheNetEyeResources(t *testing.T) {
 	}
 }
 
-// Without a NetEye resource the images are unknown, so the server waits.
-func TestClassisServerWaitsForTheNetEyeResource(t *testing.T) {
+// The image follows the version of the tenant, so the server does not wait for
+// a NetEye resource: without one, no Package Signer is revoked.
+func TestClassisServerDoesNotWaitForTheNetEyeResource(t *testing.T) {
+	t.Setenv(neteye.RelatedImageEnv(neteye.RelatedImageClassisServerEnv, neteye.CurrentNetEyeVersion), "")
 	tenant := classisServerTenant()
 	objects := append([]client.Object{plainNamespace(testTenant), tenant}, externalSecrets()...)
 	r, c := newTenantReconciler(t, objects...)
 	reconcileTenant(t, r)
-	if state, message := tenantComponentState(t, c, classisServerComponentID); state != "waiting" || !strings.Contains(message, "NetEye") {
-		t.Errorf("server is %q: %q, want waiting for the NetEye resource", state, message)
+	deployment := &appsv1.Deployment{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: classisServerName}, deployment); err != nil {
+		t.Fatalf("Deployment: %v", err)
+	}
+	if got, want := deployment.Spec.Template.Spec.Containers[0].Image, currentImages(t).ClassisServerImage; got != want {
+		t.Errorf("image = %q, want %q", got, want)
 	}
 }
 
