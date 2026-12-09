@@ -4,8 +4,11 @@
 package v1alpha1
 
 import (
+	"net/url"
 	"os"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,6 +42,99 @@ type NetEyeSecretKeySelector struct {
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinLength=1
 	Key string `json:"key"`
+}
+
+// NetEyeProxySpec configures the HTTP(S) proxy of the NetEye workloads.
+type NetEyeProxySpec struct {
+	// HTTPProxy is the proxy URL for plain HTTP requests, for example
+	// http://proxy.example.com:3128. It must not carry credentials: put them
+	// in the Secret of credentialsSecretName. At least one of httpProxy and
+	// httpsProxy is required.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:example="http://proxy.example.com:3128"
+	HTTPProxy string `json:"httpProxy,omitempty"`
+
+	// HTTPSProxy is the proxy URL for HTTPS requests, for example
+	// http://proxy.example.com:3128. It must not carry credentials.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:example="http://proxy.example.com:3128"
+	HTTPSProxy string `json:"httpsProxy,omitempty"`
+
+	// NoProxy lists the destinations that the workloads reach directly:
+	// hostnames, domains (a leading dot matches the subdomains), IP addresses
+	// and CIDRs. The operator adds the cluster DNS domains, the Services that
+	// it manages, the identity hostname and the Elasticsearch endpoints.
+	// +kubebuilder:validation:Optional
+	// +listType=atomic
+	NoProxy []string `json:"noProxy,omitempty"`
+
+	// Addresses are the IP addresses or CIDRs of the proxy. The egress
+	// NetworkPolicies of the workloads allow them on the ports of httpProxy
+	// and httpsProxy, since a NetworkPolicy cannot select a hostname.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinItems=1
+	// +listType=atomic
+	Addresses []string `json:"addresses"`
+
+	// CredentialsSecretName names an optional Secret in the shared NetEye
+	// namespace whose username and password keys authenticate to the proxy.
+	// The operator adds them to the proxy URLs in a Secret of its own in every
+	// namespace with workloads, so they never appear in a pod spec.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MinLength=1
+	CredentialsSecretName string `json:"credentialsSecretName,omitempty"`
+}
+
+const (
+	// ProxyCredentialsUsernameKey is the key of the proxy username in the
+	// Secret of credentialsSecretName.
+	ProxyCredentialsUsernameKey = "username"
+	// ProxyCredentialsPasswordKey is the key of the proxy password in the
+	// Secret of credentialsSecretName.
+	ProxyCredentialsPasswordKey = "password"
+)
+
+// Ports returns the ports of the proxy URLs, sorted and without duplicates.
+// A URL without a port uses the default port of its scheme.
+func (s *NetEyeProxySpec) Ports() []int64 {
+	if s == nil {
+		return nil
+	}
+	seen := map[int64]struct{}{}
+	for _, raw := range []string{s.HTTPProxy, s.HTTPSProxy} {
+		if port, ok := proxyURLPort(raw); ok {
+			seen[port] = struct{}{}
+		}
+	}
+	ports := make([]int64, 0, len(seen))
+	for port := range seen {
+		ports = append(ports, port)
+	}
+	slices.Sort(ports)
+	return ports
+}
+
+func proxyURLPort(raw string) (int64, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return 0, false
+	}
+	if port := u.Port(); port != "" {
+		value, err := strconv.ParseInt(port, 10, 64)
+		return value, err == nil && value > 0 && value <= 65535
+	}
+	switch u.Scheme {
+	case "http":
+		return 80, true
+	case "https":
+		return 443, true
+	}
+	return 0, false
 }
 
 // NetEyeConfigMapKeySelector identifies one key inside a ConfigMap in the
@@ -619,6 +715,13 @@ type NetEyeSpec struct {
 	// be absent. The default is neteye-ca-bundle/ca-bundle.pem.
 	// +kubebuilder:validation:Optional
 	CABundle *NetEyeConfigMapKeySelector `json:"caBundle,omitempty"`
+
+	// Proxy routes the outbound traffic of the NetEye workloads through an
+	// HTTP(S) proxy. The operator sets HTTP_PROXY, HTTPS_PROXY and NO_PROXY on
+	// every workload that it manages, in the shared NetEye namespace and in
+	// every tenant, and lets their egress NetworkPolicies reach the proxy.
+	// +kubebuilder:validation:Optional
+	Proxy *NetEyeProxySpec `json:"proxy,omitempty"`
 
 	// UseProcedureGates makes the operator wait for and create
 	// NetEyeProcedureGates during installs and upgrades. Disable it where no
