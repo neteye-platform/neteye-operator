@@ -127,6 +127,84 @@ Gateway of a tenant nor its CA nor the routes of the services, and deletes the
 ones it created: route traffic to the Services of the tenant namespace
 yourself.
 
+### Vulnerability management
+
+The vulnerability management feature module is enabled per tenant. It stores
+the findings that vulnerability scanners report, separated by space, and serves
+them to GLPI and other consumers. A `NetEyeTenant` with
+`spec.vulnerabilityManagement.enabled: true` gets the service in its
+namespace, exposed on `vulnerability-management.tenant-<tenant>.neteyelocal`
+(the listener `vulnerability-management` of the Gateway of the tenant). It is
+off by default.
+
+```yaml
+spec:
+  displayName: Default
+  vulnerabilityManagement:
+    enabled: true
+    dbConnection:
+      usernameSecret: {name: vm-db, key: username}
+      passwordSecret: {name: vm-db, key: password}
+  database:
+    type: External
+    external:
+      host: postgres.example.com
+      caSecret: {name: vm-db-ca, key: ca.crt}
+```
+
+- **No Keycloak clients.** The operator creates none. The service accepts the
+  tokens of the `master` realm (the realm is not configurable yet) whose
+  audience is `vulnerability-management`, and checks the `spaces` and `roles`
+  claims that mappers fix on each client. The clients are created outside the
+  operator: the collector client of a space by `neteye satellite config create`
+  for a satellite that enables the collector, and the client of the GLPI plugin
+  by the tenant setup where GLPI is present. Keycloak generates their secrets.
+<!-- TEMPORARY(vm-internal-database) BEGIN: remove this note with the rule.
+     The steps are in the header of
+     neteyetenant_vulnerability_management_internal_database.go -->
+- **Only on an External database, for now.** The operator does not deploy the
+  Internal database yet, and `spec.database` is of type `Internal` unless the
+  tenant says otherwise. While it is, the module is treated as disabled even
+  if `spec.vulnerabilityManagement.enabled` is `true`: nothing is deployed for
+  it, what an earlier run deployed is removed, and the component of the tenant
+  says why. The CR is not rewritten, and the webhook does not refuse it, so
+  the module starts once `spec.database.type` is `External`.
+<!-- TEMPORARY(vm-internal-database) END -->
+- **The database is the one of the tenant.** The module needs
+  `spec.database` (type `External`: host, port and the Secret key with the CA
+  that signs the server certificate), which the operator does not provision yet.
+  The service always connects with TLS and verifies the certificate and the
+  host name (`verify-full`). `spec.vulnerabilityManagement.dbConnection` names
+  the database (`dbName`, default `vulnerability_management`) and the Secret
+  keys that hold the user name and the password (`usernameSecret`,
+  `passwordSecret`, both required while the module is enabled), so they may
+  contain any character and are never written to the pod spec: the pod reads
+  them from the Secrets. The role must not be a superuser, because row-level
+  security does not apply to superusers. The pods restart when one of the
+  Secrets changes.
+- **Network policies.** The ingress policy opens TCP port 8080 of the service
+  to every source, as for Guacamole, because a NetworkPolicy cannot select the
+  proxy of the Gateway. The egress policy allows DNS (TCP and UDP ports 53 and
+  5353) to any address, Keycloak on TCP port 8080 in the namespace of the
+  `NetEye` resource, and the port of `spec.database`: only to that address when
+  the host is an IP address, and to any address when it is a DNS name, because
+  a NetworkPolicy cannot select a DNS name.
+- **NetEye 4.52 and later.** The 4.51 line ships no image of the module, and
+  the operator refuses a tenant on 4.51 that enables it.
+- **Image.** From the release data of the NetEye line, like the other operands;
+  `RELATED_IMAGE_VULNERABILITY_MANAGEMENT_<line>` (for example `_4_52`)
+  overrides it.
+- **Status.** `status.servicesStatus.vulnerabilityManagement` of the tenant
+  reports `Ready`, `NotReady` (the Deployment or the route is not ready yet),
+  `Failed` (a Secret of `dbConnection` or `spec.database` is missing or invalid,
+  or the removal failed), `Disabled` (the module is off and the service is gone)
+  or `Unknown` (the reconciliation stopped before it). It carries a message and
+  the resolved image, and a module that is not ready also shows in the phase and
+  message of the tenant.
+- **Disabling** removes what the operator created and leaves your Secrets. The
+  proxy that publishes `/neteye/vulnerability/api` on the frontend is part of
+  the NetEye installation, not of the operator.
+
 ### Alyvix RDP access
 
 The Alyvix feature module is enabled per tenant. A `NetEyeTenant` with

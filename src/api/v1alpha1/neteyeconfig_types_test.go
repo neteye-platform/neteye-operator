@@ -586,8 +586,22 @@ func TestComponentsForVersionOverrideAppliesToOneLine(t *testing.T) {
 
 func TestRelatedImagesCoverEveryLineAndOperand(t *testing.T) {
 	images := RelatedImages()
-	if got, want := len(images), len(SupportedVersions())*len(operandImages); got != want {
+	want := 0
+	for _, version := range SupportedVersions() {
+		c := netEyeVersionMap[version]
+		for _, operand := range operandImages {
+			if *operand.image(&c) != "" {
+				want++
+			}
+		}
+	}
+	if got := len(images); got != want {
 		t.Fatalf("got %d related images, want %d", got, want)
+	}
+	for _, image := range images {
+		if image.Image == "" {
+			t.Errorf("related image %+v has no image", image)
+		}
 	}
 	names, envs := map[string]bool{}, map[string]bool{}
 	for _, image := range images {
@@ -596,13 +610,29 @@ func TestRelatedImagesCoverEveryLineAndOperand(t *testing.T) {
 		}
 		names[image.Name], envs[image.EnvName] = true, true
 	}
-	want := RelatedImage{
+	keycloak := RelatedImage{
 		Name:    "neteye-keycloak-" + strings.ReplaceAll(CurrentNetEyeVersion, ".", "-"),
 		EnvName: RelatedImageEnv(RelatedImageKeycloakEnv, CurrentNetEyeVersion),
 		Image:   netEyeVersionMap[CurrentNetEyeVersion].KeycloakImage,
 	}
-	if !slices.Contains(images, want) {
-		t.Errorf("related images miss %+v", want)
+	if !slices.Contains(images, keycloak) {
+		t.Errorf("related images miss %+v", keycloak)
+	}
+}
+
+// The vulnerability management module starts with 4.52: the previous line
+// advertises no image for it.
+func TestTheVulnerabilityManagementIsOnlyOnTheCurrentLine(t *testing.T) {
+	if image := netEyeVersionMap[PreviousNetEyeVersion].VulnerabilityManagementImage; image != "" {
+		t.Errorf("%s ships the vulnerability management image %q, want none", PreviousNetEyeVersion, image)
+	}
+	if netEyeVersionMap[CurrentNetEyeVersion].VulnerabilityManagementImage == "" {
+		t.Errorf("%s ships no vulnerability management image", CurrentNetEyeVersion)
+	}
+	for _, image := range RelatedImages() {
+		if strings.HasPrefix(image.Name, "neteye-vulnerability-management-") && !strings.HasSuffix(image.Name, strings.ReplaceAll(CurrentNetEyeVersion, ".", "-")) {
+			t.Errorf("related image %+v is on a line without the module", image)
+		}
 	}
 }
 

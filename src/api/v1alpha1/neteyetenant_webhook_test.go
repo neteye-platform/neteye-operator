@@ -355,3 +355,63 @@ func TestNetEyeTenantValidatorKeepsTheDatabaseOfTheTenant(t *testing.T) {
 		}
 	}
 }
+
+func TestNetEyeTenantValidatorChecksTheDatabaseOfTheVulnerabilityManagement(t *testing.T) {
+	secret := &NetEyeSecretKeySelector{Name: "vm-db", Key: "value"}
+	external := &TenantDatabaseSpec{Type: TenantDatabaseExternal, External: &TenantExternalDatabaseSpec{Host: "db.example.com", CASecret: NetEyeSecretKeySelector{Name: "db-ca", Key: "ca.crt"}}}
+	for _, test := range []struct {
+		name       string
+		enabled    bool
+		database   *TenantDatabaseSpec
+		connection *VulnerabilityManagementDBConnectionSpec
+		want       []string
+	}{
+		{name: "disabled needs nothing"},
+		// TEMPORARY(vm-internal-database): a tenant without a database has the
+		// Internal one, and the module is ignored on it, so the webhook accepts it
+		// (see neteyetenant_vulnerability_management_internal_database_test.go).
+		// Restore the case {name: "no database", enabled: true, connection: ...,
+		// want: []string{"vulnerabilityManagement needs database"}} with the Internal database.
+		{name: "no connection", enabled: true, database: external, want: []string{"usernameSecret", "passwordSecret"}},
+		{name: "no password", enabled: true, database: external, connection: &VulnerabilityManagementDBConnectionSpec{UsernameSecret: secret}, want: []string{"passwordSecret"}},
+		{name: "complete", enabled: true, database: external, connection: &VulnerabilityManagementDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+			tenant.Spec.Database = test.database
+			tenant.Spec.VulnerabilityManagement = &NetEyeVulnerabilityManagementSpec{Enabled: test.enabled, DBConnection: test.connection}
+			_, err := tenantValidator(t).ValidateCreate(context.Background(), tenant)
+			if len(test.want) == 0 {
+				if err != nil {
+					t.Fatalf("rejected: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q should mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestNetEyeTenantValidatorRefusesTheVulnerabilityManagementOnALineWithoutIt(t *testing.T) {
+	secret := &NetEyeSecretKeySelector{Name: "vm-db", Key: "value"}
+	for version, wantRefused := range map[string]bool{PreviousNetEyeVersion: true, CurrentNetEyeVersion: false} {
+		tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+		tenant.Spec.Version = version
+		tenant.Spec.Database = &TenantDatabaseSpec{Type: TenantDatabaseExternal, External: &TenantExternalDatabaseSpec{Host: "db.example.com", CASecret: NetEyeSecretKeySelector{Name: "db-ca", Key: "ca.crt"}}}
+		tenant.Spec.VulnerabilityManagement = &NetEyeVulnerabilityManagementSpec{Enabled: true, DBConnection: &VulnerabilityManagementDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}}
+		errors := ValidateVulnerabilityManagement(tenant)
+		if refused := len(errors) > 0; refused != wantRefused {
+			t.Errorf("NetEye %s: errors = %v, want refused = %v", version, errors, wantRefused)
+		}
+		if wantRefused && !strings.Contains(errors.ToAggregate().Error(), "does not ship") {
+			t.Errorf("NetEye %s: error %v should say the line does not ship the module", version, errors)
+		}
+	}
+}
