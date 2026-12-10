@@ -372,6 +372,7 @@ func keycloakInstanceSpec(image string, caBundle resources.CABundleRef, userCAVe
 		},
 		"networkPolicy":  map[string]any{"enabled": false},
 		"startOptimized": false,
+		"update":         map[string]any{"strategy": "Auto"},
 		"hostname": map[string]any{
 			"hostname":           resourceURI(identity.Hostname),
 			"strict":             true,
