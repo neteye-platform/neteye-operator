@@ -62,7 +62,10 @@ spec:
           metadata:
             type: object
           spec:
-            description: NetEyeTenantSpec defines the desired state of a NetEye tenant.
+            description: |-
+              NetEyeTenantSpec defines the desired state of a NetEye tenant. The rules
+              that tie classisServer to database are checked by the validating webhook,
+              not by CEL: OLM refuses a CRD upgrade that adds a validation rule to spec.
             properties:
               alyvix:
                 description: |-
@@ -115,6 +118,116 @@ spec:
                     type: string
                 required:
                 - name
+                type: object
+              classisServer:
+                description: |-
+                  ClassisServer holds the settings of the Classis Server of the tenant. It
+                  does not turn the server on: the type of the database does. The operator
+                  runs the server on a database of type External, which needs this field
+                  for the credentials of the server. On a database of type Internal the
+                  operator does not run the server yet, and this field must not be set.
+                properties:
+                  adminUsersSecretName:
+                    description: |-
+                      AdminUsersSecretName names a Secret whose basic-users key holds the file
+                      of the operator plane users, with their Argon2id password hashes. When it
+                      is empty the operator generates one administrator, `admin`: the Secret
+                      `classis-server-admin` holds its `username` and `password`, and the Secret
+                      `classis-server-admin-users` holds the hash the server reads. Both are
+                      created once, never overwritten and never rotated, and they survive the
+                      deletion of the tenant resource.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  basePath:
+                    description: |-
+                      BasePath is the path under which the proxy in front of the server
+                      publishes its Agent plane, such as /classis. The operator renders it as
+                      base_path in the configuration of the server, and the Gateway route of the
+                      tenant matches the same value, so that the two cannot disagree. Empty
+                      serves the Agent plane at the root. It is empty, or starts with a slash,
+                      has no empty segment and no trailing slash, and its segments hold only
+                      letters, digits, `-`, `.`, `_` and `~`. Once set, it cannot change or be
+                      removed, because the hosts that enrolled keep the base URL they were given.
+                    maxLength: 253
+                    type: string
+                  dbConnection:
+                    description: |-
+                      DBConnection is how the server connects to the PostgreSQL of the tenant.
+                      On a database of type External, the database and the role must exist,
+                      and usernameSecret and passwordSecret are required.
+                    properties:
+                      dbName:
+                        default: classis
+                        description: DBName is the database of the server.
+                        maxLength: 63
+                        minLength: 1
+                        pattern: ^[a-z_][a-z0-9_]*$
+                        type: string
+                      passwordSecret:
+                        description: PasswordSecret references the Secret key that
+                          holds the password.
+                        properties:
+                          key:
+                            description: Key is the key inside the Secret containing
+                              the referenced value.
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the name of the Secret containing
+                              the referenced value.
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      usernameSecret:
+                        description: UsernameSecret references the Secret key that
+                          holds the user name.
+                        properties:
+                          key:
+                            description: Key is the key inside the Secret containing
+                              the referenced value.
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the name of the Secret containing
+                              the referenced value.
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                    type: object
+                  logFormat:
+                    default: json
+                    description: |-
+                      LogFormat is the format of the server log: json for a log collector, text
+                      for a person.
+                    enum:
+                    - json
+                    - text
+                    type: string
+                  logLevel:
+                    default: info
+                    description: LogLevel is the RUST_LOG filter of the server.
+                    maxLength: 256
+                    type: string
+                  network:
+                    description: Network narrows the network policies of the server.
+                    properties:
+                      adminIngressCIDRs:
+                        description: |-
+                          AdminIngressCIDRs are the only sources of the operator plane (4321).
+                          When empty, the plane is closed to every source: list the addresses of
+                          the PCS proxy to open it.
+                        items:
+                          type: string
+                        maxItems: 32
+                        type: array
+                    type: object
                 type: object
               database:
                 default: {}

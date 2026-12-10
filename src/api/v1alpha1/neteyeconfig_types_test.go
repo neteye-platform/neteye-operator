@@ -586,23 +586,39 @@ func TestComponentsForVersionOverrideAppliesToOneLine(t *testing.T) {
 
 func TestRelatedImagesCoverEveryLineAndOperand(t *testing.T) {
 	images := RelatedImages()
-	if got, want := len(images), len(SupportedVersions())*len(operandImages); got != want {
+	// A line advertises the operands it runs: the current line runs every
+	// one, an older line may predate some, such as the Classis Server.
+	want := 0
+	for _, version := range SupportedVersions() {
+		c := netEyeVersionMap[version]
+		for _, operand := range operandImages {
+			if *operand.image(&c) != "" {
+				want++
+			} else if version == CurrentNetEyeVersion {
+				t.Errorf("the current line has no %s image", operand.name)
+			}
+		}
+	}
+	if got := len(images); got != want {
 		t.Fatalf("got %d related images, want %d", got, want)
 	}
 	names, envs := map[string]bool{}, map[string]bool{}
 	for _, image := range images {
+		if image.Image == "" {
+			t.Errorf("related image %+v has no image", image)
+		}
 		if names[image.Name] || envs[image.EnvName] {
 			t.Errorf("duplicate related image %+v", image)
 		}
 		names[image.Name], envs[image.EnvName] = true, true
 	}
-	want := RelatedImage{
+	keycloak := RelatedImage{
 		Name:    "neteye-keycloak-" + strings.ReplaceAll(CurrentNetEyeVersion, ".", "-"),
 		EnvName: RelatedImageEnv(RelatedImageKeycloakEnv, CurrentNetEyeVersion),
 		Image:   netEyeVersionMap[CurrentNetEyeVersion].KeycloakImage,
 	}
-	if !slices.Contains(images, want) {
-		t.Errorf("related images miss %+v", want)
+	if !slices.Contains(images, keycloak) {
+		t.Errorf("related images miss %+v", keycloak)
 	}
 }
 

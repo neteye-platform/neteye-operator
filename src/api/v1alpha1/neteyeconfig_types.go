@@ -28,6 +28,8 @@ type NetEyeComponents struct {
 	// Full image reference for the Apache Guacamole proxy daemon (guacd)
 	// container of the Alyvix RDP access.
 	GuacdImage string
+	// Full image reference for the Classis Server container of a tenant.
+	ClassisServerImage string
 }
 
 // NetEyeSecretKeySelector identifies one key inside a Secret in the NetEye CR
@@ -568,6 +570,7 @@ var netEyeVersionMap = map[string]NetEyeComponents{
 		EDOTGatewayImage:   "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1",
 		GuacamoleImage:     "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
 		GuacdImage:         "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
+		ClassisServerImage: "ghcr.io/neteye-platform/classis-server:0.4.0@sha256:be906382fc3ab17e9e6b70408beed982ed43a97c9e97a76dac15981a95d00124",
 	},
 }
 
@@ -579,6 +582,7 @@ const (
 	RelatedImageEDOTGatewayEnv   = "RELATED_IMAGE_EDOT_GATEWAY"
 	RelatedImageGuacamoleEnv     = "RELATED_IMAGE_GUACAMOLE"
 	RelatedImageGuacdEnv         = "RELATED_IMAGE_GUACD"
+	RelatedImageClassisServerEnv = "RELATED_IMAGE_CLASSIS_SERVER"
 	// DefaultCABundleConfigMapName and DefaultCABundleKey select the optional
 	// CA bundle when spec.caBundle is unset.
 	DefaultCABundleConfigMapName = "neteye-ca-bundle"
@@ -599,6 +603,7 @@ var operandImages = []struct {
 	{"neteye-edot-gateway", RelatedImageEDOTGatewayEnv, func(c *NetEyeComponents) *string { return &c.EDOTGatewayImage }},
 	{"neteye-guacamole", RelatedImageGuacamoleEnv, func(c *NetEyeComponents) *string { return &c.GuacamoleImage }},
 	{"neteye-guacd", RelatedImageGuacdEnv, func(c *NetEyeComponents) *string { return &c.GuacdImage }},
+	{"neteye-classis-server", RelatedImageClassisServerEnv, func(c *NetEyeComponents) *string { return &c.ClassisServerImage }},
 }
 
 // RelatedImageEnv names the variable that overrides one operand image of a
@@ -633,12 +638,16 @@ type RelatedImage struct {
 }
 
 // RelatedImages returns the operand images of every supported NetEye line,
-// ordered by line.
+// ordered by line. A line that does not run an operand, such as a line before
+// the Classis Server, has no image for it and advertises none.
 func RelatedImages() []RelatedImage {
 	var images []RelatedImage
 	for _, version := range SupportedVersions() {
 		c := netEyeVersionMap[version]
 		for _, operand := range operandImages {
+			if *operand.image(&c) == "" {
+				continue
+			}
 			images = append(images, RelatedImage{
 				Name:    operand.name + "-" + strings.ReplaceAll(version, ".", "-"),
 				EnvName: RelatedImageEnv(operand.env, version),
@@ -729,6 +738,39 @@ type NetEyeSpec struct {
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:default=true
 	UseProcedureGates *bool `json:"useProcedureGates,omitempty"`
+
+	// ClassisServer holds the settings that the Classis Server of every tenant
+	// applies.
+	// +kubebuilder:validation:Optional
+	ClassisServer *NetEyeClassisServersSpec `json:"classisServer,omitempty"`
+}
+
+// NetEyeClassisServersSpec holds the settings that the Classis Server of every
+// tenant applies.
+type NetEyeClassisServersSpec struct {
+	// RevokedPackageSigners lists the Package Signers that every Classis Server
+	// refuses, each the SHA-256 of the DER certificate of the signer, as 64
+	// lowercase hex digits. A Server refuses a signature of a listed signer on
+	// upload, and offers to nobody the entries that the signer signed until
+	// another signer signs them again. Clients are not told. The operator writes
+	// the list into the configuration of the Server of every tenant and restarts
+	// each Server, because a Server reads the list only at start. A Classis
+	// Server release without the list (Classis ADR-0067) refuses to start when
+	// the list is not empty.
+	// +kubebuilder:validation:Optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:Pattern=`^[0-9a-f]{64}$`
+	RevokedPackageSigners []string `json:"revokedPackageSigners,omitempty"`
+}
+
+// EffectiveRevokedPackageSigners returns the Package Signers that every
+// Classis Server refuses, none when the spec sets no list.
+func (s *NetEyeSpec) EffectiveRevokedPackageSigners() []string {
+	if s == nil || s.ClassisServer == nil {
+		return nil
+	}
+	return s.ClassisServer.RevokedPackageSigners
 }
 
 // EffectiveUseProcedureGates reports whether procedure gates are honored,

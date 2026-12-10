@@ -40,7 +40,9 @@ const (
 	TenantDisplayNameAnnotation = "neteye.cloud/tenant-display-name"
 )
 
-// NetEyeTenantSpec defines the desired state of a NetEye tenant.
+// NetEyeTenantSpec defines the desired state of a NetEye tenant. The rules
+// that tie classisServer to database are checked by the validating webhook,
+// not by CEL: OLM refuses a CRD upgrade that adds a validation rule to spec.
 type NetEyeTenantSpec struct {
 	// Version is the NetEye product version string of the tenant, e.g. "4.51".
 	// The rules are the same as for the version of the NetEye resource: a new
@@ -105,6 +107,14 @@ type NetEyeTenantSpec struct {
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:default={}
 	Database *TenantDatabaseSpec `json:"database,omitempty"`
+
+	// ClassisServer holds the settings of the Classis Server of the tenant. It
+	// does not turn the server on: the type of the database does. The operator
+	// runs the server on a database of type External, which needs this field
+	// for the credentials of the server. On a database of type Internal the
+	// operator does not run the server yet, and this field must not be set.
+	// +kubebuilder:validation:Optional
+	ClassisServer *NetEyeClassisServerSpec `json:"classisServer,omitempty"`
 }
 
 // DefaultTenantGatewayName is the name of the Gateway of a tenant when

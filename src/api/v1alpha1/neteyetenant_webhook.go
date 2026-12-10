@@ -12,6 +12,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -37,8 +38,9 @@ func SetupNetEyeTenantWebhookWithManager(mgr ctrl.Manager) error {
 // NetEyeTenantValidator validates the NetEyeTenant rules that the CRD schema
 // cannot express: the version transitions, the namespace of a tenant, a
 // display name that is unique among tenants, the addresses that the
-// Gateway of the tenant asks for, which no other Gateway asks for, and the
-// rules of spec.database. The CRD validates everything that depends on one
+// Gateway of the tenant asks for, which no other Gateway asks for, the rules
+// of spec.database, and the rules of the Classis Server, which depend on the
+// type of the database. The CRD validates everything that depends on one
 // field only.
 type NetEyeTenantValidator struct {
 	reader client.Reader
@@ -51,6 +53,7 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 		errors = append(errors, err)
 	}
 	errors = append(errors, validateDatabase(nil, obj)...)
+	errors = append(errors, ValidateClassisServer(obj)...)
 	if len(errors) == 0 {
 		checks, err := v.validateNotNewerThanNetEye(ctx, obj)
 		if err != nil {
@@ -72,14 +75,17 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 // ValidateUpdate validates NetEyeTenant resources on update. The name and the
 // namespace of a resource never change. The version follows the rules of the
 // NetEye resource, the type of the database changes only from Internal to
-// External, and a new display name, or a new address that the Gateway asks
-// for, must be unique. An update of a tenant that is being deleted, such as
-// the removal of its finalizer, is always accepted.
+// External, the Classis Server is checked again and keeps its base path, and
+// a new display name, or a new address that the Gateway asks for, must be
+// unique. An update of a tenant that is being deleted, such as the removal of
+// its finalizer, is always accepted.
 func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *NetEyeTenant) (admission.Warnings, error) {
 	if !newObj.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
 	errors := validateDatabase(oldObj, newObj)
+	errors = append(errors, ValidateClassisServer(newObj)...)
+	errors = append(errors, validateClassisServerBasePathImmutable(oldObj, newObj)...)
 	if err := validateVersionOnUpdate(oldObj.Spec.Version, newObj.Spec.Version); err != nil {
 		errors = append(errors, err)
 	} else if oldObj.Spec.Version != newObj.Spec.Version {
@@ -104,6 +110,82 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 		errors = append(errors, checks...)
 	}
 	return nil, tenantInvalid(newObj, errors)
+}
+
+// ValidateClassisServer enforces the rules of spec.classisServer that depend
+// on the type of the database. On a database of type External the operator
+// runs the server, and dbConnection names its credentials, which only the
+// user knows. On a database of type Internal the operator does not run the
+// server yet, so spec.classisServer is refused: a later release that runs it
+// can accept the field without a breaking change, and so decide then what the
+// credentials mean when the operator creates them.
+func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
+	server := tenant.Spec.ClassisServer
+	path := field.NewPath("spec", "classisServer")
+	databaseType := tenant.Spec.EffectiveDatabaseType()
+	if databaseType != TenantDatabaseExternal {
+		if server != nil {
+			return field.ErrorList{field.Forbidden(path, fmt.Sprintf("must not be set when spec.database.type is %s: the operator does not run the Classis Server on a database of type %s yet", databaseType, databaseType))}
+		}
+		return nil
+	}
+	if server == nil {
+		return field.ErrorList{field.Required(path, fmt.Sprintf("required when spec.database.type is %s: set dbConnection.usernameSecret and dbConnection.passwordSecret", TenantDatabaseExternal))}
+	}
+	var errors field.ErrorList
+	if err := ValidateClassisServerBasePath(server.BasePath); err != "" {
+		errors = append(errors, field.Invalid(path.Child("basePath"), server.BasePath, err))
+	}
+	connection := server.DBConnection
+	if connection == nil || connection.UsernameSecret == nil {
+		errors = append(errors, field.Required(path.Child("dbConnection", "usernameSecret"), "required when spec.database.type is External"))
+	}
+	if connection == nil || connection.PasswordSecret == nil {
+		errors = append(errors, field.Required(path.Child("dbConnection", "passwordSecret"), "required when spec.database.type is External"))
+	}
+	return errors
+}
+
+// ValidateClassisServerBasePath applies the rule of the Classis Server to its
+// base_path, so that a value the server would refuse fails at admission and
+// not at its startup: empty, or a path that starts with a slash, has no empty
+// segment and no trailing slash, and whose segments hold only the unreserved
+// characters of RFC 3986. It returns the reason, or an empty string.
+func ValidateClassisServerBasePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	unreserved := func(c rune) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", c)
+	}
+	rest, found := strings.CutPrefix(path, "/")
+	if found {
+		for _, segment := range strings.Split(rest, "/") {
+			if segment == "" || strings.IndexFunc(segment, func(c rune) bool { return !unreserved(c) }) >= 0 {
+				return invalidClassisBasePath
+			}
+		}
+		return ""
+	}
+	return invalidClassisBasePath
+}
+
+const invalidClassisBasePath = "must be empty, or start with `/`, have no empty segment and no trailing `/`, and hold only letters, digits, `-`, `.`, `_` and `~` in its segments"
+
+// validateClassisServerBasePathImmutable refuses a change or the removal of
+// spec.classisServer.basePath once it is set: the hosts that enrolled keep the
+// base URL they were given, so a new value would cut them all off. Like the
+// rules of spec.database, it is not a CEL rule because OLM refuses a CRD
+// upgrade that changes one.
+func validateClassisServerBasePathImmutable(oldObj, newObj *NetEyeTenant) field.ErrorList {
+	if oldObj.Spec.ClassisServer == nil || oldObj.Spec.ClassisServer.BasePath == "" {
+		return nil
+	}
+	var current string
+	if newObj.Spec.ClassisServer != nil {
+		current = newObj.Spec.ClassisServer.BasePath
+	}
+	return apivalidation.ValidateImmutableField(current, oldObj.Spec.ClassisServer.BasePath, field.NewPath("spec", "classisServer", "basePath"))
 }
 
 // validateDatabase enforces the rules of spec.database that span its fields:

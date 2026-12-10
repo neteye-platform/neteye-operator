@@ -38,6 +38,13 @@ cluster that the operator will run and does not deploy yet; `External` is
 run by someone else.
 _Avoid_: Database cluster (the tenant may not run it)
 
+**Classis Server**:
+The server of a tenant that enrolls the hosts of the tenant and serves them
+their Classis Packages. The type of the tenant database decides whether the
+operator runs it: today only on an `External` database. `spec.classisServer`
+holds its settings and does not turn it on.
+_Avoid_: Fleet Server (its former name)
+
 ### Keycloak identity
 
 **Realm**:
