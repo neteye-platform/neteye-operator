@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -32,6 +33,12 @@ const (
 
 	classisServerAgentPort = 4320
 	classisServerAdminPort = 4321
+	// classisServerRepositoryPath is where the init container puts the Package
+	// repository and the server reads it. The image keeps it in /repository.
+	classisServerRepositoryPath = "/srv/classis/repository"
+	// classisServerRepositoryLimit bounds the volume of the repository: the
+	// supervisor Packages of two releases take about 82 MB.
+	classisServerRepositoryLimit = "256Mi"
 	// classisServerUID is the UID of the non-root user of the distroless image.
 	classisServerUID int64 = 65532
 
@@ -79,13 +86,16 @@ type classisServerFile struct {
 	Log      classisServerLog      `toml:"log"`
 	REST     classisServerREST     `toml:"rest"`
 	Database classisServerDatabase `toml:"database"`
-	// Packages is nil, and the file has no [packages] section, while no Package
-	// Signer is revoked.
-	Packages *classisServerPackages `toml:"packages,omitempty"`
+	Packages classisServerPackages `toml:"packages"`
 }
 
 type classisServerPackages struct {
-	RevokedSigners []string `toml:"revoked_signers"`
+	RevokedSigners []string                   `toml:"revoked_signers,omitempty"`
+	Repository     classisServerPackageSource `toml:"repository"`
+}
+
+type classisServerPackageSource struct {
+	Path string `toml:"path"`
 }
 
 type classisServerLog struct {
@@ -119,26 +129,22 @@ type classisServerPostgres struct {
 // paths of the files the Deployment mounts; the database user is the value that
 // comes from the environment.
 //
-// The file has no [blobs] section: the server keeps the artifacts of the
-// packages in its data directory, the default.
+// The file has no [blobs] section: with [packages.repository] the server keeps
+// no artifacts of its own.
 //
 // The server speaks plain HTTP: a reverse proxy in front of it ends TLS. The
 // server admits an agent only by the bearer token it issued when the host
 // enrolled with the key of its Space, and refuses an [agents] section, so the
 // file has none.
 //
-// revokedSigners are the Package Signers the server refuses; the file has a
-// [packages] section only when there is one.
+// revokedSigners are the Package Signers the server refuses. The server reads
+// its Packages from the repository directory that the init container fills.
 func classisServerFileOf(tenant *neteye.NetEyeTenant, revokedSigners []string) classisServerFile {
 	spec := tenant.Spec.ClassisServer
 	database := tenantDatabaseEndpointOf(tenant)
 	logFormat := spec.LogFormat
 	if logFormat == "" {
 		logFormat = "json"
-	}
-	var packages *classisServerPackages
-	if len(revokedSigners) > 0 {
-		packages = &classisServerPackages{RevokedSigners: revokedSigners}
 	}
 	return classisServerFile{
 		Listen:   fmt.Sprintf("0.0.0.0:%d", classisServerAgentPort),
@@ -156,7 +162,7 @@ func classisServerFileOf(tenant *neteye.NetEyeTenant, revokedSigners []string) c
 			CAFile:       classisServerMount("db-ca") + "/ca.crt",
 			TLS:          true,
 		}},
-		Packages: packages,
+		Packages: classisServerPackages{RevokedSigners: revokedSigners, Repository: classisServerPackageSource{Path: classisServerRepositoryPath}},
 	}
 }
 
@@ -234,11 +240,11 @@ func secretKeyVolume(name string, key neteye.NetEyeSecretKeySelector, path strin
 // classisServerDeployment builds the Deployment of the server. One replica and
 // the Recreate strategy: the database lock lets only one server run, so the old
 // pod stops before the new one starts. The root filesystem is read-only and the
-// only writable volumes are emptyDirs, for /tmp, for the operator socket and for
-// the data directory: the server keeps its records in PostgreSQL and the
-// artifacts of the uploaded packages in the data directory, which a new pod
-// starts empty.
-func classisServerDeployment(tenant *neteye.NetEyeTenant, image, configVersion, secretsVersions string) *appsv1.Deployment {
+// only writable volumes are emptyDirs, for /tmp, for the operator socket, for
+// the data directory and for the repository of Packages that the init container
+// copies from its image and the server reads. The server keeps its records in
+// PostgreSQL and writes nothing into the repository.
+func classisServerDeployment(tenant *neteye.NetEyeTenant, image, packagesImage, configVersion, secretsVersions string) *appsv1.Deployment {
 	spec := tenant.Spec.ClassisServer
 	database := tenantDatabaseEndpointOf(tenant)
 	username, password := classisServerDBCredentials(tenant)
@@ -249,6 +255,7 @@ func classisServerDeployment(tenant *neteye.NetEyeTenant, image, configVersion, 
 		{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "run", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		{Name: "repository", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: ptr.To(resource.MustParse(classisServerRepositoryLimit))}}},
 		secretVolume("admin-users", classisServerAdminUsersSecret(spec)),
 		secretKeyVolume("db-password", password, "password"),
 		secretKeyVolume("db-ca", database.CASecret, "ca.crt"),
@@ -263,8 +270,9 @@ func classisServerDeployment(tenant *neteye.NetEyeTenant, image, configVersion, 
 		{Name: "tmp", MountPath: "/tmp"},
 		{Name: "data", MountPath: classisServerDataMount},
 		{Name: "run", MountPath: classisServerRunMount},
+		{Name: "repository", MountPath: classisServerRepositoryPath, ReadOnly: true},
 	}
-	for _, volume := range volumes[4:] {
+	for _, volume := range volumes[5:] {
 		mounts = append(mounts, corev1.VolumeMount{Name: volume.Name, MountPath: classisServerMount(volume.Name), ReadOnly: true})
 	}
 
@@ -290,6 +298,13 @@ func classisServerDeployment(tenant *neteye.NetEyeTenant, image, configVersion, 
 					AutomountServiceAccountToken:  ptr.To(false),
 					TerminationGracePeriodSeconds: ptr.To(int64(30)),
 					SecurityContext:               nonRootPodSecurityContext(classisServerUID),
+					InitContainers: []corev1.Container{{
+						Name:            "packages",
+						Image:           packagesImage,
+						Command:         []string{"cp", "-R", "/repository/.", classisServerRepositoryPath + "/"},
+						VolumeMounts:    []corev1.VolumeMount{{Name: "repository", MountPath: classisServerRepositoryPath}},
+						SecurityContext: restrictedContainerSecurityContext(),
+					}},
 					Containers: []corev1.Container{{
 						Name:  classisServerName,
 						Image: image,
@@ -459,7 +474,7 @@ func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, ten
 	if err != nil {
 		return degradedResult(classisServerComponentID, "SecretCheckFailed", err.Error(), r.failureRequeue(), err)
 	}
-	if err := resources.EnsureDeployment(ctx, r.Client, classisServerDeployment(tenant, images.ClassisServerImage, configVersion, secretsVersions), owner); err != nil {
+	if err := resources.EnsureDeployment(ctx, r.Client, classisServerDeployment(tenant, images.ClassisServerImage, images.ClassisPackagesImage, configVersion, secretsVersions), owner); err != nil {
 		return degradedResult(classisServerComponentID, "DeploymentFailed", err.Error(), r.failureRequeue(), err)
 	}
 	ready, message, err := resources.IsDeploymentReady(ctx, r.Client, tenant.Namespace, classisServerName)

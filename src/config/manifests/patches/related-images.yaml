@@ -33,6 +33,9 @@
   path: /spec/install/spec/deployments/0/spec/template/spec/containers/0/env/-
   value: {name: RELATED_IMAGE_CLASSIS_SERVER_4_52, value: "ghcr.io/neteye-platform/classis-server:0.4.0@sha256:be906382fc3ab17e9e6b70408beed982ed43a97c9e97a76dac15981a95d00124"}
 - op: add
+  path: /spec/install/spec/deployments/0/spec/template/spec/containers/0/env/-
+  value: {name: RELATED_IMAGE_CLASSIS_PACKAGES_4_52, value: "ghcr.io/neteye-platform/classis-packages:0.4.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+- op: add
   path: /spec/relatedImages
   value:
     - {name: neteye-keycloak-4-51, image: "ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9"}
@@ -46,3 +49,4 @@
     - {name: neteye-guacamole-4-52, image: "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40"}
     - {name: neteye-guacd-4-52, image: "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f"}
     - {name: neteye-classis-server-4-52, image: "ghcr.io/neteye-platform/classis-server:0.4.0@sha256:be906382fc3ab17e9e6b70408beed982ed43a97c9e97a76dac15981a95d00124"}
+    - {name: neteye-classis-packages-4-52, image: "ghcr.io/neteye-platform/classis-packages:0.4.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"}

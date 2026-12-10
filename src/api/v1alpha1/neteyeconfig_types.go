@@ -27,6 +27,10 @@ type NetEyeComponents struct {
 	GuacdImage string
 	// Full image reference for the Classis Server container of a tenant.
 	ClassisServerImage string
+	// Full image reference for the Classis Packages image, whose repository the
+	// init container of the Classis Server copies into the pod. It names the
+	// same Classis version as ClassisServerImage.
+	ClassisPackagesImage string
 }
 
 // NetEyeSecretKeySelector identifies one key inside a Secret in the NetEye CR
@@ -475,18 +479,21 @@ var netEyeVersionMap = map[string]NetEyeComponents{
 		GuacamoleImage:     "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
 		GuacdImage:         "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
 		ClassisServerImage: "ghcr.io/neteye-platform/classis-server:0.4.0@sha256:be906382fc3ab17e9e6b70408beed982ed43a97c9e97a76dac15981a95d00124",
+		// Placeholder digest until the Classis release publishes classis-packages (NEAG-51).
+		ClassisPackagesImage: "ghcr.io/neteye-platform/classis-packages:0.4.0@sha256:0000000000000000000000000000000000000000000000000000000000000000",
 	},
 }
 
 const (
 	// The RelatedImage*Env prefixes name the variables that override an operand
 	// image of one NetEye line; RelatedImageEnv adds the line.
-	RelatedImageKeycloakEnv      = "RELATED_IMAGE_KEYCLOAK"
-	RelatedImageOTelCollectorEnv = "RELATED_IMAGE_OTEL_COLLECTOR"
-	RelatedImageEDOTGatewayEnv   = "RELATED_IMAGE_EDOT_GATEWAY"
-	RelatedImageGuacamoleEnv     = "RELATED_IMAGE_GUACAMOLE"
-	RelatedImageGuacdEnv         = "RELATED_IMAGE_GUACD"
-	RelatedImageClassisServerEnv = "RELATED_IMAGE_CLASSIS_SERVER"
+	RelatedImageKeycloakEnv        = "RELATED_IMAGE_KEYCLOAK"
+	RelatedImageOTelCollectorEnv   = "RELATED_IMAGE_OTEL_COLLECTOR"
+	RelatedImageEDOTGatewayEnv     = "RELATED_IMAGE_EDOT_GATEWAY"
+	RelatedImageGuacamoleEnv       = "RELATED_IMAGE_GUACAMOLE"
+	RelatedImageGuacdEnv           = "RELATED_IMAGE_GUACD"
+	RelatedImageClassisServerEnv   = "RELATED_IMAGE_CLASSIS_SERVER"
+	RelatedImageClassisPackagesEnv = "RELATED_IMAGE_CLASSIS_PACKAGES"
 	// DefaultCABundleConfigMapName and DefaultCABundleKey select the optional
 	// CA bundle when spec.caBundle is unset.
 	DefaultCABundleConfigMapName = "neteye-ca-bundle"
@@ -508,6 +515,7 @@ var operandImages = []struct {
 	{"neteye-guacamole", RelatedImageGuacamoleEnv, func(c *NetEyeComponents) *string { return &c.GuacamoleImage }},
 	{"neteye-guacd", RelatedImageGuacdEnv, func(c *NetEyeComponents) *string { return &c.GuacdImage }},
 	{"neteye-classis-server", RelatedImageClassisServerEnv, func(c *NetEyeComponents) *string { return &c.ClassisServerImage }},
+	{"neteye-classis-packages", RelatedImageClassisPackagesEnv, func(c *NetEyeComponents) *string { return &c.ClassisPackagesImage }},
 }
 
 // RelatedImageEnv names the variable that overrides one operand image of a
