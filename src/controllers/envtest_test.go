@@ -579,6 +579,9 @@ func TestReconcileIdentityTelemetryEnableAndDisable(t *testing.T) {
 		if err != nil || !found || optimized {
 			t.Errorf("startOptimized = %t, found=%t, err=%v", optimized, found, err)
 		}
+		if strategy, found, err := unstructured.NestedString(kc.Object, "spec", "update", "strategy"); err != nil || !found || strategy != "Auto" {
+			t.Errorf("update strategy = %q, found=%t, err=%v", strategy, found, err)
+		}
 		gateway := requireExists(ctx, t, c, networkPolicyGVK, namespace, elasticstack.EDOTGatewayIngressPolicyName)
 		gatewayRules, hasRules, err := unstructured.NestedSlice(gateway.Object, "spec", "ingress")
 		if err != nil || !hasRules {
