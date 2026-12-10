@@ -6,11 +6,13 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,9 +36,10 @@ func SetupNetEyeTenantWebhookWithManager(mgr ctrl.Manager) error {
 
 // NetEyeTenantValidator validates the NetEyeTenant rules that the CRD schema
 // cannot express: the version transitions, the namespace of a tenant, a
-// display name that is unique among tenants, and the addresses that the
-// Gateway of the tenant asks for, which no other Gateway asks for. The CRD validates everything
-// that depends on one field only.
+// display name that is unique among tenants, the addresses that the
+// Gateway of the tenant asks for, which no other Gateway asks for, and the
+// rules of spec.database. The CRD validates everything that depends on one
+// field only.
 type NetEyeTenantValidator struct {
 	reader client.Reader
 }
@@ -47,6 +50,7 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 	if err := validateVersionOnCreate(obj.Spec.Version); err != nil {
 		errors = append(errors, err)
 	}
+	errors = append(errors, validateDatabase(nil, obj)...)
 	if len(errors) == 0 {
 		checks, err := v.validateNotNewerThanNetEye(ctx, obj)
 		if err != nil {
@@ -67,15 +71,15 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 
 // ValidateUpdate validates NetEyeTenant resources on update. The name and the
 // namespace of a resource never change. The version follows the rules of the
-// NetEye resource, and a new display name, or a new address that the Gateway
-// asks for, must be unique. An update of a
-// tenant that is being deleted, such as the removal of its finalizer, is
-// always accepted.
+// NetEye resource, the type of the database changes only from Internal to
+// External, and a new display name, or a new address that the Gateway asks
+// for, must be unique. An update of a tenant that is being deleted, such as
+// the removal of its finalizer, is always accepted.
 func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *NetEyeTenant) (admission.Warnings, error) {
 	if !newObj.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
-	var errors field.ErrorList
+	errors := validateDatabase(oldObj, newObj)
 	if err := validateVersionOnUpdate(oldObj.Spec.Version, newObj.Spec.Version); err != nil {
 		errors = append(errors, err)
 	} else if oldObj.Spec.Version != newObj.Spec.Version {
@@ -100,6 +104,54 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 		errors = append(errors, checks...)
 	}
 	return nil, tenantInvalid(newObj, errors)
+}
+
+// validateDatabase enforces the rules of spec.database that span its fields:
+// the member of its type is set, and only that member, the host of an
+// external database is a DNS name or an IP address, and the type changes only
+// from Internal to External. A database that is unset, or has no type, is of
+// type Internal, so the removal of an External database is a change of its
+// type. oldObj is nil on create. These are not CEL rules because OLM refuses a
+// CRD upgrade that changes one; a later version of the API can move them to
+// CEL.
+//
+// The change from Internal to External is allowed only because the operator
+// deploys nothing for Internal yet, so no records need a migration. The
+// release that deploys the Internal database makes the type immutable.
+func validateDatabase(oldObj, newObj *NetEyeTenant) field.ErrorList {
+	path := field.NewPath("spec", "database")
+	var errors field.ErrorList
+	newType := newObj.Spec.EffectiveDatabaseType()
+	if oldObj != nil {
+		oldType := oldObj.Spec.EffectiveDatabaseType()
+		allowed := oldType == newType || oldType == TenantDatabaseInternal && newType == TenantDatabaseExternal
+		if !allowed {
+			errors = append(errors, field.Invalid(path.Child("type"), newType, fmt.Sprintf("cannot change from %s to %s: only a change from %s to %s is allowed", oldType, newType, TenantDatabaseInternal, TenantDatabaseExternal)))
+		}
+	}
+	database := newObj.Spec.Database
+	if database == nil {
+		return errors
+	}
+	switch newType {
+	case TenantDatabaseExternal:
+		if database.External == nil {
+			errors = append(errors, field.Required(path.Child("external"), "required when type is External"))
+		}
+	case TenantDatabaseInternal:
+		if database.External != nil {
+			errors = append(errors, field.Forbidden(path.Child("external"), fmt.Sprintf("must not be set when type is %s, the default: set type to %s to use an external database", TenantDatabaseInternal, TenantDatabaseExternal)))
+		}
+	}
+	if external := database.External; external != nil && newType == TenantDatabaseExternal && !isHost(external.Host) {
+		errors = append(errors, field.Invalid(path.Child("external", "host"), external.Host, "must be a DNS name or an IP address, without a scheme, a port or a path"))
+	}
+	return errors
+}
+
+// isHost tells whether host is a lowercase DNS name or an IP address.
+func isHost(host string) bool {
+	return net.ParseIP(host) != nil || len(utilvalidation.IsDNS1123Subdomain(host)) == 0
 }
 
 // ValidateDelete allows NetEyeTenant deletion.

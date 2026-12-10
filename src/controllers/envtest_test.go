@@ -1095,12 +1095,36 @@ func TestAPIServerValidatesNetEyeTenantSchema(t *testing.T) {
 			t.Errorf("display name %q rejected: %v", displayName, err)
 		}
 	}
+	// The CRD schema accepts an external member without a type and sets the
+	// type to Internal. The unit tests of the webhook cover the rejection of
+	// this database.
+	untyped := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": neteye.GroupVersion.String(),
+		"kind":       "NetEyeTenant",
+		"metadata":   map[string]any{"namespace": testTenant, "name": testTenant},
+		"spec": map[string]any{
+			"version":     neteye.CurrentNetEyeVersion,
+			"displayName": "Untyped",
+			"database":    map[string]any{"external": map[string]any{"host": "pg.example.com", "caSecret": map[string]any{"name": "pg-ca", "key": "ca.crt"}}},
+		},
+	}}
+	if err := c.Create(ctx, untyped, client.DryRunAll); err != nil {
+		t.Fatalf("tenant with an untyped database rejected: %v", err)
+	}
+	if got, _, _ := unstructured.NestedString(untyped.Object, "spec", "database", "type"); got != string(neteye.TenantDatabaseInternal) {
+		t.Errorf("type of an untyped database = %q, want the default Internal", got)
+	}
 	tenant := &neteye.NetEyeTenant{ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: testTenant}, Spec: neteye.NetEyeTenantSpec{Version: neteye.CurrentNetEyeVersion, DisplayName: "Würth Italy"}}
 	if err := c.Create(ctx, tenant); err != nil {
 		t.Fatalf("valid tenant rejected: %v", err)
 	}
 	if !tenant.Spec.EffectiveUseProcedureGates() || tenant.Spec.UseProcedureGates == nil {
 		t.Errorf("useProcedureGates = %v, want the default true", tenant.Spec.UseProcedureGates)
+	}
+	// A tenant without spec.database is stored with a database of type
+	// Internal, so every tenant shows the type of its database.
+	if tenant.Spec.Database == nil || tenant.Spec.Database.Type != neteye.TenantDatabaseInternal {
+		t.Errorf("database = %+v, want the default type Internal", tenant.Spec.Database)
 	}
 	tenant.Status = neteye.NetEyeTenantStatus{
 		Phase:              neteye.PhaseReady,

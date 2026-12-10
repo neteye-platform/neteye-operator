@@ -176,6 +176,47 @@ With `spec.gateway.managed: false`, in the `NetEye` resource or in the
 `NetEyeTenant`, no route is created: route traffic to the
 `alyvix-guacamole` Service (port 8080) of the tenant namespace yourself.
 
+### Database of a tenant
+
+`spec.database` is the PostgreSQL of a tenant, shared by the services of the
+tenant that need one; each service has a database and a role of its own on
+it. The type says who runs it:
+
+- `Internal`, the default: a PostgreSQL in the cluster that the operator will
+  run. The operator does not deploy it yet, so a tenant of type `Internal`
+  has no database.
+- `External`: a PostgreSQL that someone else runs.
+
+Every tenant has `spec.database`; when you do not set it, it is
+`{type: Internal}`. An `External` database is set like this:
+
+```yaml
+spec:
+  database:
+    type: External
+    external:
+      # A DNS name or an IP address, without a scheme or a port.
+      host: pg.example.com
+      # The default is 5432.
+      port: 5432
+      # PEM of the CA that signs the server certificate, in a Secret of the
+      # tenant namespace.
+      caSecret:
+        name: tenant-db-ca
+        key: ca.crt
+```
+
+The services connect with TLS and verify the server certificate. The operator
+creates nothing on the PostgreSQL: the databases and the roles of the services
+must exist.
+
+The type can change only from `Internal` to `External`: a normal
+`kubectl apply` of the tenant with `type: External` and `external` is
+enough, and no records move. The type cannot change from `External` back to
+`Internal`, and an `External` database cannot be removed. A later release
+that deploys the `Internal` database makes the type immutable: set
+`External` on the tenants that need it before that upgrade.
+
 ### Procedure gates
 
 Parts of NetEye still run on the legacy infrastructure and are installed and
