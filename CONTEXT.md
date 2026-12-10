@@ -33,7 +33,9 @@ _Avoid_: RDP gateway (the Gateway is the Gateway API resource)
 **Tenant database**:
 The PostgreSQL of a tenant, `spec.database`, shared by the services of the
 tenant that need one: each has a database and a role of its own on it. Its
-type says who runs it; today it is always `External`, run by someone else.
+type says who runs it: `Internal`, the default, is a PostgreSQL in the
+cluster that the operator will run and does not deploy yet; `External` is
+run by someone else.
 _Avoid_: Database cluster (the tenant may not run it)
 
 ### Vulnerability management

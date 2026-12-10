@@ -114,10 +114,12 @@ spec:
                 - name
                 type: object
               database:
+                default: {}
                 description: |-
                   Database is the PostgreSQL of the tenant, shared by the services of the
                   tenant that need one: each service has a database and a role of its own
-                  on it. Once set, it cannot be removed and its type cannot change: moving
+                  on it. The default is a database of type Internal. The type can change
+                  only from Internal to External, while Internal deploys nothing: moving
                   the records to another PostgreSQL is a migration, not an edit.
                 properties:
                   external:
@@ -161,14 +163,16 @@ spec:
                     - host
                     type: object
                   type:
+                    default: Internal
                     description: |-
-                      Type says who runs the database: External for a PostgreSQL that someone
-                      else runs, described by external.
+                      Type says who runs the database: Internal, the default, for a
+                      PostgreSQL in the cluster that the operator will run and does not deploy
+                      yet, or External for a PostgreSQL that someone else runs, described by
+                      external.
                     enum:
+                    - Internal
                     - External
                     type: string
-                required:
-                - type
                 type: object
               displayName:
                 description: |-
@@ -337,6 +341,11 @@ spec:
                     description: |-
                       Enabled enables the module for the tenant. Disabling it removes what the
                       operator created for it and leaves the Secrets that people provided.
+
+                      For now the module also needs a database of type External: while the
+                      database of the tenant is of type Internal, the default, which the
+                      operator does not deploy yet, the module is treated as disabled even if
+                      enabled is true.
                     type: boolean
                   replicas:
                     default: 1

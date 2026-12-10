@@ -74,7 +74,7 @@ type NetEyeReconciler struct {
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes;grpcroutes,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups="",resources=configmaps;services,verbs=get;list;watch;create;update;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=k8s.keycloak.org,resources=keycloaks,verbs=get;list;watch;create;update
@@ -170,6 +170,17 @@ func (r *NetEyeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 		setPhase(ne, neteye.PhaseFailed, "Check services status for details")
 		return ctrl.Result{RequeueAfter: r.failureRequeue()}, fmt.Errorf("ensure shared default-deny network policy: %w", err)
 	}
+	proxy, proxyMessage, err := ensureNamespaceProxy(ctx, r.Client, ne, keycloak.WorkloadNamespace, sharedNoProxy(ne), ownerReferenceFor(ne))
+	if err != nil {
+		log.Error(err, "failed to ensure the shared proxy", "namespace", keycloak.WorkloadNamespace, "requeueAfter", r.failureRequeue())
+		setPhase(ne, neteye.PhaseFailed, err.Error())
+		return ctrl.Result{RequeueAfter: r.failureRequeue()}, err
+	}
+	if proxyMessage != "" {
+		log.V(1).Info("the proxy is not ready", "reason", proxyMessage, "requeueAfter", r.failureRequeue())
+		setPhase(ne, neteye.PhaseFailed, proxyMessage)
+		return ctrl.Result{RequeueAfter: r.failureRequeue()}, nil
+	}
 
 	graph, err := newLifecycleGraph(lifecycleNodesFor(ne))
 	if err != nil {
@@ -183,13 +194,13 @@ func (r *NetEyeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 	}
 	operations := map[componentID]componentOperation{
 		identityComponentID: func() (componentResult, error) {
-			return r.reconcileKeycloak(ctx, ne, components.KeycloakImage)
+			return r.reconcileKeycloak(ctx, ne, components.KeycloakImage, proxy)
 		},
 		otelCollectorComponentID: func() (componentResult, error) {
-			return r.reconcileOTelCollector(ctx, ne, components.OTelCollectorImage)
+			return r.reconcileOTelCollector(ctx, ne, components.OTelCollectorImage, proxy)
 		},
 		edotGatewayComponentID: func() (componentResult, error) {
-			return r.reconcileEDOTGateway(ctx, ne, components.EDOTGatewayImage)
+			return r.reconcileEDOTGateway(ctx, ne, components.EDOTGatewayImage, proxy)
 		},
 	}
 	if procedure != lifecycleSteady {
@@ -258,7 +269,7 @@ func markBlockedCollector(ne *neteye.NetEye, results map[componentID]componentRe
 	}
 }
 
-func (r *NetEyeReconciler) reconcileOTelCollector(ctx context.Context, ne *neteye.NetEye, image string) (componentResult, error) {
+func (r *NetEyeReconciler) reconcileOTelCollector(ctx context.Context, ne *neteye.NetEye, image string, proxy resources.Proxy) (componentResult, error) {
 	owner, ns := ownerReferenceFor(ne), keycloak.WorkloadNamespace
 	if ne.Spec.ElasticStack == nil || !ne.Spec.ElasticStack.Enabled {
 		if err := r.OTelCollectorComponent.Delete(ctx, ns, owner); err != nil {
@@ -273,11 +284,11 @@ func (r *NetEyeReconciler) reconcileOTelCollector(ctx context.Context, ne *netey
 	if ne.Spec.ElasticStack.Telemetry != nil {
 		spec = ne.Spec.ElasticStack.Telemetry.OTelCollector
 	}
-	outcome := r.OTelCollectorComponent.Ensure(ctx, ns, spec, ne.Spec.ElasticStack.ElasticsearchEndpoints, ne.Spec.Identity.Hostname, gatewayRefFor(ne), image, caBundleRefFor(ne), issuerRefFor(ne), owner)
+	outcome := r.OTelCollectorComponent.Ensure(ctx, ns, spec, ne.Spec.ElasticStack.ElasticsearchEndpoints, ne.Spec.Identity.Hostname, gatewayRefFor(ne), image, caBundleRefFor(ne), issuerRefFor(ne), proxy, owner)
 	ne.Status.ServicesStatus.ElasticStack.OTelCollector = elasticStackServiceStatus(phaseToServiceState(outcome.Phase), outcome.Message, image)
 	return mapTelemetryOutcome(otelCollectorComponentID, outcome, r.waitForProgressingRequeue(), r.failureRequeue())
 }
-func (r *NetEyeReconciler) reconcileEDOTGateway(ctx context.Context, ne *neteye.NetEye, image string) (componentResult, error) {
+func (r *NetEyeReconciler) reconcileEDOTGateway(ctx context.Context, ne *neteye.NetEye, image string, proxy resources.Proxy) (componentResult, error) {
 	owner, ns := ownerReferenceFor(ne), keycloak.WorkloadNamespace
 	if ne.Spec.ElasticStack == nil || !ne.Spec.ElasticStack.Enabled {
 		if err := r.EDOTGatewayComponent.Delete(ctx, ns, owner); err != nil {
@@ -292,7 +303,7 @@ func (r *NetEyeReconciler) reconcileEDOTGateway(ctx context.Context, ne *neteye.
 	if ne.Spec.ElasticStack.Telemetry != nil {
 		spec = ne.Spec.ElasticStack.Telemetry.EDOTGateway
 	}
-	outcome := r.EDOTGatewayComponent.Ensure(ctx, ns, spec, ne.Spec.ElasticStack.ElasticsearchEndpoints, image, identityTelemetryEnabled(ne.Spec.Identity), owner)
+	outcome := r.EDOTGatewayComponent.Ensure(ctx, ns, spec, ne.Spec.ElasticStack.ElasticsearchEndpoints, image, identityTelemetryEnabled(ne.Spec.Identity), proxy, owner)
 	ne.Status.ServicesStatus.ElasticStack.EDOTGateway = elasticStackServiceStatus(phaseToServiceState(outcome.Phase), outcome.Message, image)
 	return mapTelemetryOutcome(edotGatewayComponentID, outcome, r.waitForProgressingRequeue(), r.failureRequeue())
 }
@@ -487,7 +498,7 @@ func gatewayListeners(ne *neteye.NetEye) []resources.GatewayListener {
 	return listeners
 }
 
-func (r *NetEyeReconciler) reconcileKeycloak(ctx context.Context, ne *neteye.NetEye, image string) (componentResult, error) {
+func (r *NetEyeReconciler) reconcileKeycloak(ctx context.Context, ne *neteye.NetEye, image string, proxy resources.Proxy) (componentResult, error) {
 	log := ctrl.LoggerFrom(ctx)
 	owner := ownerReferenceFor(ne)
 	log.Info("Started Keycloak reconciliation", "namespace", ne.Namespace, "name", owner.Name)
@@ -502,7 +513,7 @@ func (r *NetEyeReconciler) reconcileKeycloak(ctx context.Context, ne *neteye.Net
 		ne.Status.ServicesStatus.Identity = identityStatus(neteye.ServiceStateFailed, message, image)
 		return degradedResult(identityComponentID, "IssuerCheckFailed", message, r.failureRequeue(), err)
 	}
-	keycloakResourcesReady, keycloakResourcesMessage, err := r.KeycloakComponent.EnsureResources(ctx, keycloak.WorkloadNamespace, image, caBundleRefFor(ne), ne.Spec.Identity, gatewayRefFor(ne), issuerRef, owner)
+	keycloakResourcesReady, keycloakResourcesMessage, err := r.KeycloakComponent.EnsureResources(ctx, keycloak.WorkloadNamespace, image, caBundleRefFor(ne), ne.Spec.Identity, gatewayRefFor(ne), issuerRef, proxy, owner)
 	if err != nil {
 		log.Error(err, "failed to ensure keycloak resources", "namespace", keycloak.WorkloadNamespace, "requeueAfter", r.failureRequeue())
 		ne.Status.ServicesStatus.Identity = identityStatus(neteye.ServiceStateFailed, fmt.Sprintf("failed to ensure keycloak resources in namespace %q: %v", keycloak.WorkloadNamespace, err), image)

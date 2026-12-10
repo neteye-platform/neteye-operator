@@ -257,8 +257,9 @@ func externalTestDatabase() *TenantDatabaseSpec {
 	return &TenantDatabaseSpec{Type: TenantDatabaseExternal, External: &TenantExternalDatabaseSpec{Host: "pg.example.com", CASecret: NetEyeSecretKeySelector{Name: "pg-ca", Key: "ca.crt"}}}
 }
 
-// An External database needs its member, with a host that is a DNS name or an
-// IP address, on create and on update.
+// The member of the type of the database is set, and only that member: an
+// External database needs its member, with a host that is a DNS name or an IP
+// address, and an Internal database has none, on create and on update.
 func TestNetEyeTenantValidatorChecksTheMemberOfTheDatabase(t *testing.T) {
 	on := func(host string) *TenantDatabaseSpec {
 		database := externalTestDatabase()
@@ -272,6 +273,10 @@ func TestNetEyeTenantValidatorChecksTheMemberOfTheDatabase(t *testing.T) {
 		want     string
 	}{
 		{name: "no database"},
+		{name: "database without a type", database: &TenantDatabaseSpec{}},
+		{name: "internal", database: &TenantDatabaseSpec{Type: TenantDatabaseInternal}},
+		{name: "internal with an external member", database: &TenantDatabaseSpec{Type: TenantDatabaseInternal, External: externalTestDatabase().External}, want: "spec.database.external: Forbidden: must not be set when type is Internal, the default: set type to External"},
+		{name: "external member without a type", database: &TenantDatabaseSpec{External: externalTestDatabase().External}, want: "set type to External to use an external database"},
 		{name: "external", database: externalTestDatabase()},
 		{name: "external without its member", database: &TenantDatabaseSpec{Type: TenantDatabaseExternal}, want: "spec.database.external: Required value"},
 		{name: "service of the namespace", database: on("postgres")},
@@ -302,29 +307,36 @@ func TestNetEyeTenantValidatorChecksTheMemberOfTheDatabase(t *testing.T) {
 	}
 }
 
-// The database of a tenant can be added and edited, but its type never
-// changes and it is never removed, except while the tenant is being deleted.
+// The database of a tenant can be edited, and its type changes from Internal,
+// the default, to External, but never back: the removal of an External
+// database is a change back to Internal. A tenant that is being deleted is
+// exempt.
 func TestNetEyeTenantValidatorKeepsTheDatabaseOfTheTenant(t *testing.T) {
 	bare := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+	internal := bare.DeepCopy()
+	internal.Spec.Database = &TenantDatabaseSpec{Type: TenantDatabaseInternal}
+	untyped := bare.DeepCopy()
+	untyped.Spec.Database = &TenantDatabaseSpec{}
 	withDatabase := bare.DeepCopy()
 	withDatabase.Spec.Database = externalTestDatabase()
 	moved := withDatabase.DeepCopy()
 	moved.Spec.Database.External.Host = "pg2.example.com"
 	moved.Spec.Database.External.Port = 6432
-	// No other type exists yet: the rule must hold for the next one.
-	retyped := withDatabase.DeepCopy()
-	retyped.Spec.Database.Type = "Local"
 	deleting := bare.DeepCopy()
 	now := metav1.Now()
 	deleting.DeletionTimestamp = &now
 
 	v := tenantValidator(t)
 	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
-		"adding the database":           {bare, withDatabase},
-		"editing the database":          {withDatabase, moved},
-		"removing it while deleting":    {withDatabase, deleting},
-		"keeping a tenant without one":  {bare, bare.DeepCopy()},
-		"keeping a tenant with the one": {withDatabase, withDatabase.DeepCopy()},
+		"adding an external database":        {bare, withDatabase},
+		"changing internal to external":      {internal, withDatabase},
+		"changing an unset type to external": {untyped, withDatabase},
+		"setting the default type":           {bare, internal},
+		"editing the database":               {withDatabase, moved},
+		"removing it while deleting":         {withDatabase, deleting},
+		"keeping a tenant without one":       {bare, bare.DeepCopy()},
+		"keeping an internal database":       {internal, internal.DeepCopy()},
+		"keeping an external database":       {withDatabase, withDatabase.DeepCopy()},
 	} {
 		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err != nil {
 			t.Errorf("%s rejected: %v", name, err)
@@ -334,8 +346,9 @@ func TestNetEyeTenantValidatorKeepsTheDatabaseOfTheTenant(t *testing.T) {
 		old, new *NetEyeTenant
 		want     string
 	}{
-		"removing the database": {withDatabase, bare, "spec.database: Forbidden"},
-		"changing the type":     {withDatabase, retyped, "spec.database.type: Invalid value"},
+		"removing an external database":  {withDatabase, bare, "spec.database.type: Invalid value"},
+		"changing external to internal":  {withDatabase, internal, "spec.database.type: Invalid value"},
+		"unsetting the type of external": {withDatabase, untyped, "spec.database.type: Invalid value"},
 	} {
 		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err == nil || !strings.Contains(err.Error(), update.want) {
 			t.Errorf("%s: error = %v, want %q", name, err, update.want)
@@ -354,7 +367,11 @@ func TestNetEyeTenantValidatorChecksTheDatabaseOfTheVulnerabilityManagement(t *t
 		want       []string
 	}{
 		{name: "disabled needs nothing"},
-		{name: "no database", enabled: true, connection: &VulnerabilityManagementDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}, want: []string{"vulnerabilityManagement needs database"}},
+		// TEMPORARY(vm-internal-database): a tenant without a database has the
+		// Internal one, and the module is ignored on it, so the webhook accepts it
+		// (see neteyetenant_vulnerability_management_internal_database_test.go).
+		// Restore the case {name: "no database", enabled: true, connection: ...,
+		// want: []string{"vulnerabilityManagement needs database"}} with the Internal database.
 		{name: "no connection", enabled: true, database: external, want: []string{"usernameSecret", "passwordSecret"}},
 		{name: "no password", enabled: true, database: external, connection: &VulnerabilityManagementDBConnectionSpec{UsernameSecret: secret}, want: []string{"passwordSecret"}},
 		{name: "complete", enabled: true, database: external, connection: &VulnerabilityManagementDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}},

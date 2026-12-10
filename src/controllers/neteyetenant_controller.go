@@ -431,6 +431,9 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 			if err := r.RDPComponent.Delete(ctx, tenant.Namespace, owner); err != nil {
 				return degradedResult(tenantAlyvixRDPComponentID, "DeleteFailed", fmt.Sprintf("failed to remove the RDP access: %v", err), r.failureRequeue(), err)
 			}
+			if _, err := resources.EnsureProxySecret(ctx, r.Client, tenant.Namespace, nil, nil, owner); err != nil {
+				return degradedResult(tenantAlyvixRDPComponentID, "DeleteFailed", fmt.Sprintf("failed to remove the proxy Secret: %v", err), r.failureRequeue(), err)
+			}
 		}
 		return readyResult(tenantAlyvixRDPComponentID, alyvixDisabledReason, "The Alyvix feature module is not enabled for the tenant")
 	}
@@ -451,6 +454,13 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 	if tenantGatewayManaged(ne, tenant) && r.GatewayComponent != nil {
 		gatewayName = tenant.Spec.Gateway.EffectiveName()
 	}
+	proxy, proxyMessage, err := ensureNamespaceProxy(ctx, r.Client, ne, tenant.Namespace, tenantNoProxy(ne, tenant.Namespace), owner)
+	if err != nil {
+		return degradedResult(tenantAlyvixRDPComponentID, "ProxyFailed", fmt.Sprintf("failed to set up the proxy: %v", err), r.failureRequeue(), err)
+	}
+	if proxyMessage != "" {
+		return progressingResult(tenantAlyvixRDPComponentID, "WaitingForProxy", proxyMessage, r.progressingRequeue())
+	}
 	outcome := r.RDPComponent.Ensure(ctx, alyvix.RDPInputs{
 		Namespace:      tenant.Namespace,
 		GuacamoleImage: components.GuacamoleImage,
@@ -458,6 +468,7 @@ func (r *NetEyeTenantReconciler) reconcileAlyvixRDP(ctx context.Context, tenant 
 		Ports:          tenant.Spec.Alyvix.EffectiveRDPPorts(),
 		CABundle:       caBundleRefForTenant(tenant),
 		GatewayName:    gatewayName,
+		Proxy:          proxy,
 	}, owner)
 	// The workloads are reported by every pass that reconciles the RDP
 	// access, also by one that stops before it applies them: a Deployment that
@@ -500,7 +511,15 @@ func (r *NetEyeTenantReconciler) reconcileVulnerabilityManagement(ctx context.Co
 		if err := r.VulnerabilityManagementComponent.Delete(ctx, tenant.Namespace, owner); err != nil {
 			return degradedResult(id, "DeleteFailed", fmt.Sprintf("failed to remove the vulnerability management service: %v", err), r.failureRequeue(), err)
 		}
-		return readyResult(id, vulnerabilityManagementDisabledReason, "The vulnerability management feature module is not enabled for the tenant")
+		message := "The vulnerability management feature module is not enabled for the tenant"
+		// TEMPORARY(vm-internal-database) BEGIN: say why a module that the
+		// tenant enables does not run. Remove this block with the Internal
+		// database; see api/v1alpha1/neteyetenant_vulnerability_management_internal_database.go.
+		if tenant.Spec.VulnerabilityManagementIgnoredForInternalDatabase() {
+			message = "The tenant enables the vulnerability management feature module, but its database is of type Internal, which the operator does not deploy yet: the module is treated as disabled until the database is of type External"
+		}
+		// TEMPORARY(vm-internal-database) END
+		return readyResult(id, vulnerabilityManagementDisabledReason, message)
 	}
 	ne, err := r.netEye(ctx)
 	if err != nil {

@@ -99,9 +99,11 @@ type NetEyeTenantSpec struct {
 
 	// Database is the PostgreSQL of the tenant, shared by the services of the
 	// tenant that need one: each service has a database and a role of its own
-	// on it. Once set, it cannot be removed and its type cannot change: moving
+	// on it. The default is a database of type Internal. The type can change
+	// only from Internal to External, while Internal deploys nothing: moving
 	// the records to another PostgreSQL is a migration, not an edit.
 	// +kubebuilder:validation:Optional
+	// +kubebuilder:default={}
 	Database *TenantDatabaseSpec `json:"database,omitempty"`
 
 	// VulnerabilityManagement enables the vulnerability management feature
@@ -128,8 +130,13 @@ const (
 type NetEyeVulnerabilityManagementSpec struct {
 	// Enabled enables the module for the tenant. Disabling it removes what the
 	// operator created for it and leaves the Secrets that people provided.
+	//
+	// For now the module also needs a database of type External: while the
+	// database of the tenant is of type Internal, the default, which the
+	// operator does not deploy yet, the module is treated as disabled even if
+	// enabled is true.
 	// +kubebuilder:default=false
-	Enabled bool `json:"enabled"`
+	Enabled bool `json:"enabled"` // TEMPORARY(vm-internal-database): remove the last paragraph of the comment above.
 
 	// Replicas is the number of service replicas to deploy.
 	// +kubebuilder:validation:Optional
@@ -158,7 +165,18 @@ type NetEyeVulnerabilityManagementSpec struct {
 // VulnerabilityManagementEnabled reports whether the vulnerability management
 // feature module is enabled for the tenant.
 func (s *NetEyeTenantSpec) VulnerabilityManagementEnabled() bool {
-	return s != nil && s.VulnerabilityManagement != nil && s.VulnerabilityManagement.Enabled
+	if s == nil || s.VulnerabilityManagement == nil || !s.VulnerabilityManagement.Enabled {
+		return false
+	}
+	// TEMPORARY(vm-internal-database) BEGIN: the operator does not deploy the
+	// Internal database yet, so the module does not run on it. Remove this
+	// block with the Internal database; see
+	// neteyetenant_vulnerability_management_internal_database.go.
+	if s.VulnerabilityManagementIgnoredForInternalDatabase() {
+		return false
+	}
+	// TEMPORARY(vm-internal-database) END
+	return true
 }
 
 // EffectiveReplicas returns the replica count, applying the default for
@@ -364,6 +382,15 @@ func (s *NetEyeAlyvixSpec) EffectiveRDPPorts() []int32 {
 // defaulting to true for objects that bypassed admission defaulting.
 func (s *NetEyeTenantSpec) EffectiveUseProcedureGates() bool {
 	return s == nil || s.UseProcedureGates == nil || *s.UseProcedureGates
+}
+
+// EffectiveDatabaseType returns the type of the database of the tenant,
+// applying the default for objects that bypassed admission defaulting.
+func (s *NetEyeTenantSpec) EffectiveDatabaseType() TenantDatabaseType {
+	if s == nil || s.Database == nil || s.Database.Type == "" {
+		return DefaultTenantDatabaseType
+	}
+	return s.Database.Type
 }
 
 // EffectiveCABundle returns the CA bundle ConfigMap selector, applying the

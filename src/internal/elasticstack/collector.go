@@ -39,7 +39,7 @@ func NewOTelCollectorComponent(c client.Client) *OTelCollectorComponent {
 	return &OTelCollectorComponent{client: c}
 }
 
-func (c *OTelCollectorComponent) Ensure(ctx context.Context, namespace string, spec *neteye.NetEyeOtelCollectorSpec, elasticsearchEndpoints []string, identityHostname string, gateway *resources.GatewayRef, image string, caBundle resources.CABundleRef, issuerRef resources.CertificateIssuerRef, owner metav1.OwnerReference) Outcome {
+func (c *OTelCollectorComponent) Ensure(ctx context.Context, namespace string, spec *neteye.NetEyeOtelCollectorSpec, elasticsearchEndpoints []string, identityHostname string, gateway *resources.GatewayRef, image string, caBundle resources.CABundleRef, issuerRef resources.CertificateIssuerRef, proxy resources.Proxy, owner metav1.OwnerReference) Outcome {
 	if spec == nil {
 		return degradedOutcome(ReasonInvalidConfiguration, "otel collector configuration is required", nil)
 	}
@@ -85,7 +85,7 @@ func (c *OTelCollectorComponent) Ensure(ctx context.Context, namespace string, s
 	if err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
-	if err := resources.EnsureDeployment(ctx, c.client, collectorDeployment(namespace, spec, image, caBundle, issuer, apiKey, string(encodedEndpoints), versions), owner); err != nil {
+	if err := resources.EnsureDeployment(ctx, c.client, proxy.ApplyToDeployment(collectorDeployment(namespace, spec, image, caBundle, issuer, apiKey, string(encodedEndpoints), versions)), owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
 	if err := resources.EnsurePodDisruptionBudget(ctx, c.client, namespace, DeploymentName, map[string]string{"app": collectorAppLabel}, owner); err != nil {
@@ -105,7 +105,7 @@ func (c *OTelCollectorComponent) Ensure(ctx context.Context, namespace string, s
 	if err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
-	if err := c.ensurePolicies(ctx, namespace, targets, owner); err != nil {
+	if err := c.ensurePolicies(ctx, namespace, targets, proxy, owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
 	if gateway != nil {
@@ -179,11 +179,11 @@ func (c *OTelCollectorComponent) Delete(ctx context.Context, namespace string, o
 	return deleteOwnedResources(ctx, c.client, namespace, owner, append(inventory, legacyPolicyInventory(IngressPolicyName, EgressPolicyName)...))
 }
 
-func (c *OTelCollectorComponent) ensurePolicies(ctx context.Context, namespace string, targets []egressTarget, owner metav1.OwnerReference) error {
+func (c *OTelCollectorComponent) ensurePolicies(ctx context.Context, namespace string, targets []egressTarget, proxy resources.Proxy, owner metav1.OwnerReference) error {
 	if err := resources.EnsureNetworkPolicy(ctx, c.client, namespace, IngressPolicyName, collectorIngressPolicy(), owner); err != nil {
 		return err
 	}
-	return resources.EnsureNetworkPolicy(ctx, c.client, namespace, EgressPolicyName, collectorEgressPolicy(targets), owner)
+	return resources.EnsureNetworkPolicy(ctx, c.client, namespace, EgressPolicyName, proxy.WithEgressRule(collectorEgressPolicy(targets)), owner)
 }
 
 func collectorDeployment(namespace string, spec *neteye.NetEyeOtelCollectorSpec, image string, caBundle resources.CABundleRef, oidcIssuer string, apiKeySecret neteye.NetEyeSecretKeySelector, elasticsearchEndpoints string, annotations map[string]string) *appsv1.Deployment {
