@@ -28,6 +28,8 @@ type NetEyeComponents struct {
 	// Full image reference for the Apache Guacamole proxy daemon (guacd)
 	// container of the Alyvix RDP access.
 	GuacdImage string
+	// Full image reference for the vulnerability management service container.
+	VulnerabilityManagementImage string
 }
 
 // NetEyeSecretKeySelector identifies one key inside a Secret in the NetEye CR
@@ -560,6 +562,7 @@ var netEyeVersionMap = map[string]NetEyeComponents{
 		EDOTGatewayImage:   "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1",
 		GuacamoleImage:     "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
 		GuacdImage:         "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
+		// No vulnerability management: the module starts with 4.52.
 	},
 	// The current NetEye line: Renovate updates only the images below.
 	"4.52": {
@@ -568,17 +571,19 @@ var netEyeVersionMap = map[string]NetEyeComponents{
 		EDOTGatewayImage:   "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1",
 		GuacamoleImage:     "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
 		GuacdImage:         "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
+		VulnerabilityManagementImage: "ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9",
 	},
 }
 
 const (
 	// The RelatedImage*Env prefixes name the variables that override an operand
 	// image of one NetEye line; RelatedImageEnv adds the line.
-	RelatedImageKeycloakEnv      = "RELATED_IMAGE_KEYCLOAK"
-	RelatedImageOTelCollectorEnv = "RELATED_IMAGE_OTEL_COLLECTOR"
-	RelatedImageEDOTGatewayEnv   = "RELATED_IMAGE_EDOT_GATEWAY"
-	RelatedImageGuacamoleEnv     = "RELATED_IMAGE_GUACAMOLE"
-	RelatedImageGuacdEnv         = "RELATED_IMAGE_GUACD"
+	RelatedImageKeycloakEnv                = "RELATED_IMAGE_KEYCLOAK"
+	RelatedImageOTelCollectorEnv           = "RELATED_IMAGE_OTEL_COLLECTOR"
+	RelatedImageEDOTGatewayEnv             = "RELATED_IMAGE_EDOT_GATEWAY"
+	RelatedImageGuacamoleEnv               = "RELATED_IMAGE_GUACAMOLE"
+	RelatedImageGuacdEnv                   = "RELATED_IMAGE_GUACD"
+	RelatedImageVulnerabilityManagementEnv = "RELATED_IMAGE_VULNERABILITY_MANAGEMENT"
 	// DefaultCABundleConfigMapName and DefaultCABundleKey select the optional
 	// CA bundle when spec.caBundle is unset.
 	DefaultCABundleConfigMapName = "neteye-ca-bundle"
@@ -599,6 +604,7 @@ var operandImages = []struct {
 	{"neteye-edot-gateway", RelatedImageEDOTGatewayEnv, func(c *NetEyeComponents) *string { return &c.EDOTGatewayImage }},
 	{"neteye-guacamole", RelatedImageGuacamoleEnv, func(c *NetEyeComponents) *string { return &c.GuacamoleImage }},
 	{"neteye-guacd", RelatedImageGuacdEnv, func(c *NetEyeComponents) *string { return &c.GuacdImage }},
+	{"neteye-vulnerability-management", RelatedImageVulnerabilityManagementEnv, func(c *NetEyeComponents) *string { return &c.VulnerabilityManagementImage }},
 }
 
 // RelatedImageEnv names the variable that overrides one operand image of a
@@ -633,12 +639,15 @@ type RelatedImage struct {
 }
 
 // RelatedImages returns the operand images of every supported NetEye line,
-// ordered by line.
+// ordered by line. An operand that a line does not ship has no entry.
 func RelatedImages() []RelatedImage {
 	var images []RelatedImage
 	for _, version := range SupportedVersions() {
 		c := netEyeVersionMap[version]
 		for _, operand := range operandImages {
+			if *operand.image(&c) == "" {
+				continue
+			}
 			images = append(images, RelatedImage{
 				Name:    operand.name + "-" + strings.ReplaceAll(version, ".", "-"),
 				EnvName: RelatedImageEnv(operand.env, version),

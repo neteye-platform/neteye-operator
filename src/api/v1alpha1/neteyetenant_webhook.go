@@ -51,6 +51,7 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 		errors = append(errors, err)
 	}
 	errors = append(errors, validateDatabase(nil, obj)...)
+	errors = append(errors, ValidateVulnerabilityManagement(obj)...)
 	if len(errors) == 0 {
 		checks, err := v.validateNotNewerThanNetEye(ctx, obj)
 		if err != nil {
@@ -80,6 +81,7 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 		return nil, nil
 	}
 	errors := validateDatabase(oldObj, newObj)
+	errors = append(errors, ValidateVulnerabilityManagement(newObj)...)
 	if err := validateVersionOnUpdate(oldObj.Spec.Version, newObj.Spec.Version); err != nil {
 		errors = append(errors, err)
 	} else if oldObj.Spec.Version != newObj.Spec.Version {
@@ -104,6 +106,32 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 		errors = append(errors, checks...)
 	}
 	return nil, tenantInvalid(newObj, errors)
+}
+
+// ValidateVulnerabilityManagement enforces that an enabled vulnerability
+// management module runs on a NetEye line that ships it, has the database of
+// the tenant and names the Secrets with its credentials.
+func ValidateVulnerabilityManagement(tenant *NetEyeTenant) field.ErrorList {
+	if !tenant.Spec.VulnerabilityManagementEnabled() {
+		return nil
+	}
+	var errors field.ErrorList
+	if images, ok := ComponentsForVersion(tenant.Spec.Version); ok && images.VulnerabilityManagementImage == "" {
+		errors = append(errors, field.Forbidden(field.NewPath("spec", "vulnerabilityManagement", "enabled"),
+			fmt.Sprintf("NetEye %s does not ship the vulnerability management module", tenant.Spec.Version)))
+	}
+	if tenant.Spec.Database == nil {
+		return append(errors, field.Required(field.NewPath("spec", "database"), "vulnerabilityManagement needs database"))
+	}
+	connection := tenant.Spec.VulnerabilityManagement.DBConnection
+	path := field.NewPath("spec", "vulnerabilityManagement", "dbConnection")
+	if connection == nil || connection.UsernameSecret == nil {
+		errors = append(errors, field.Required(path.Child("usernameSecret"), "required while the module is enabled"))
+	}
+	if connection == nil || connection.PasswordSecret == nil {
+		errors = append(errors, field.Required(path.Child("passwordSecret"), "required while the module is enabled"))
+	}
+	return errors
 }
 
 // validateDatabase enforces the rules of spec.database that span its fields:

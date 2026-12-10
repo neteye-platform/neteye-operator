@@ -21,3 +21,18 @@ spec:
   #   className: cilium        # default the className of the NetEye resource
   #   annotations:             # default none
   #     lbipam.cilium.io/ips: 192.0.2.11
+  # Stores the findings of vulnerability scanners per space and serves them to
+  # GLPI. Disabled unless enabled is true. It uses the database of the tenant
+  # (spec.database), which the operator does not provision yet, with the user
+  # name and the password from Secrets. The Keycloak clients of the
+  # spaces are not created by the operator.
+  # database:
+  #   type: External
+  #   external:
+  #     host: postgres.example.com
+  #     caSecret: {name: db-ca, key: ca.crt}
+  # vulnerabilityManagement:
+  #   enabled: true
+  #   dbConnection:
+  #     usernameSecret: {name: vm-db, key: username}
+  #     passwordSecret: {name: vm-db, key: password}
