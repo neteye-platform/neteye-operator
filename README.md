@@ -212,10 +212,11 @@ must exist.
 
 The type can change only from `Internal` to `External`: a normal
 `kubectl apply` of the tenant with `type: External`, `external` and
-`classisServer` (see the next section) is enough, and no records move. The type cannot change from `External` back to
-`Internal`, and an `External` database cannot be removed. A later release
-that deploys the `Internal` database makes the type immutable: set
-`External` on the tenants that need it before that upgrade.
+`classisServer` (see the next section) is enough, and no records move. The
+type cannot change from `External` back to `Internal`, and an `External`
+database cannot be removed. A later release that deploys the `Internal`
+database makes the type immutable: set `External` on the tenants that need it
+before that upgrade.
 
 `kubectl get neteyetenant` shows the type in the `Database` column.
 
