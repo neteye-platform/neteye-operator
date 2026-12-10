@@ -85,6 +85,7 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 	}
 	errors := validateDatabase(oldObj, newObj)
 	errors = append(errors, ValidateClassisServer(newObj)...)
+	errors = append(errors, validateClassisServerBasePathImmutable(oldObj, newObj)...)
 	if err := validateVersionOnUpdate(oldObj.Spec.Version, newObj.Spec.Version); err != nil {
 		errors = append(errors, err)
 	} else if oldObj.Spec.Version != newObj.Spec.Version {
@@ -118,11 +119,14 @@ func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
 	if server == nil {
 		return nil
 	}
+	var errors field.ErrorList
+	if err := ValidateClassisServerBasePath(server.BasePath); err != "" {
+		errors = append(errors, field.Invalid(field.NewPath("spec", "classisServer", "basePath"), server.BasePath, err))
+	}
 	database := tenant.Spec.Database
 	if database == nil {
-		return field.ErrorList{field.Required(field.NewPath("spec", "database"), "classisServer needs database")}
+		return append(errors, field.Required(field.NewPath("spec", "database"), "classisServer needs database"))
 	}
-	var errors field.ErrorList
 	connection := server.DBConnection
 	path := field.NewPath("spec", "classisServer", "dbConnection")
 	if database.Type == TenantDatabaseExternal {
@@ -134,6 +138,48 @@ func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
 		}
 	}
 	return errors
+}
+
+// ValidateClassisServerBasePath applies the rule of the Classis Server to its
+// base_path, so that a value the server would refuse fails at admission and
+// not at its startup: empty, or a path that starts with a slash, has no empty
+// segment and no trailing slash, and whose segments hold only the unreserved
+// characters of RFC 3986. It returns the reason, or an empty string.
+func ValidateClassisServerBasePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	unreserved := func(c rune) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", c)
+	}
+	rest, found := strings.CutPrefix(path, "/")
+	if found {
+		for _, segment := range strings.Split(rest, "/") {
+			if segment == "" || strings.IndexFunc(segment, func(c rune) bool { return !unreserved(c) }) >= 0 {
+				return invalidClassisBasePath
+			}
+		}
+		return ""
+	}
+	return invalidClassisBasePath
+}
+
+const invalidClassisBasePath = "must be empty, or start with `/`, have no empty segment and no trailing `/`, and hold only letters, digits, `-`, `.`, `_` and `~` in its segments"
+
+// validateClassisServerBasePathImmutable refuses a change or the removal of
+// spec.classisServer.basePath once it is set: the hosts that enrolled keep the
+// base URL they were given, so a new value would cut them all off. Like the
+// rules of spec.database, it is not a CEL rule because OLM refuses a CRD
+// upgrade that changes one.
+func validateClassisServerBasePathImmutable(oldObj, newObj *NetEyeTenant) field.ErrorList {
+	if oldObj.Spec.ClassisServer == nil || oldObj.Spec.ClassisServer.BasePath == "" {
+		return nil
+	}
+	var current string
+	if newObj.Spec.ClassisServer != nil {
+		current = newObj.Spec.ClassisServer.BasePath
+	}
+	return apivalidation.ValidateImmutableField(current, oldObj.Spec.ClassisServer.BasePath, field.NewPath("spec", "classisServer", "basePath"))
 }
 
 // validateDatabase enforces the rules of spec.database that span its fields:

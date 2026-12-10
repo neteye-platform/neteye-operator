@@ -478,9 +478,9 @@ var netEyeVersionMap = map[string]NetEyeComponents{
 		EDOTGatewayImage:   "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1",
 		GuacamoleImage:     "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
 		GuacdImage:         "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
-		ClassisServerImage: "ghcr.io/neteye-platform/classis-server:0.3.0@sha256:8eeeae3351c007737233d1f5aaa836d972213c0188143e1f11c97fa4654ca290",
-		// Placeholder digest until the Classis release publishes classis-packages (NEAG-47).
-		ClassisPackagesImage: "ghcr.io/neteye-platform/classis-packages:0.3.0@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+		ClassisServerImage: "ghcr.io/neteye-platform/classis-server:0.4.0@sha256:be906382fc3ab17e9e6b70408beed982ed43a97c9e97a76dac15981a95d00124",
+		// Placeholder digest until the Classis release publishes classis-packages (NEAG-51).
+		ClassisPackagesImage: "ghcr.io/neteye-platform/classis-packages:0.4.0@sha256:0000000000000000000000000000000000000000000000000000000000000000",
 	},
 }
 
