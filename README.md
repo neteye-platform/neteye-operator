@@ -159,8 +159,9 @@ spec:
   operator: the collector client of a space by `neteye satellite config create`
   for a satellite that enables the collector, and the client of the GLPI plugin
   by the tenant setup where GLPI is present. Keycloak generates their secrets.
-<!-- TEMPORARY(vm-internal-database) BEGIN: remove this note with the rule, see
-     src/api/v1alpha1/neteyetenant_vulnerability_management_internal_database.go -->
+<!-- TEMPORARY(vm-internal-database) BEGIN: remove this note with the rule.
+     The steps are in the header of
+     neteyetenant_vulnerability_management_internal_database.go -->
 - **Only on an External database, for now.** The operator does not deploy the
   Internal database yet, and `spec.database` is of type `Internal` unless the
   tenant says otherwise. While it is, the module is treated as disabled even
