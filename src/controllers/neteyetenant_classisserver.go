@@ -26,6 +26,10 @@ import (
 const (
 	classisServerComponentID componentID = "classis-server"
 
+	// classisServerDatabaseNotDeployedReason is the reason of the server on a
+	// database of type Internal, which the operator does not deploy yet.
+	classisServerDatabaseNotDeployedReason = "DatabaseNotDeployed"
+
 	// classisServerName names the Deployment, the Service, the ConfigMap and the
 	// policy of the server, and is the host label of its DNS name.
 	classisServerName = "classis-server"
@@ -394,29 +398,34 @@ func classisServerNetworkPolicySpec(tenant *neteye.NetEyeTenant) map[string]any 
 	}
 }
 
-// classisServerComponents returns the lifecycle nodes and operations of the
-// server, or none when the tenant has no server. The server comes after the
-// namespace alone: the database is External, so there is nothing else to wait
-// for.
+// classisServerComponents returns the lifecycle node and the operation of the
+// server. Every tenant has them, so that the server needs no new node when it
+// runs on a database of type Internal too. On a database of type External the
+// server comes after the namespace alone: the database is External, so there
+// is nothing else to wait for.
 func (r *NetEyeTenantReconciler) classisServerComponents(ctx context.Context, tenant *neteye.NetEyeTenant) ([]lifecycleNode, map[componentID]componentOperation) {
-	if tenant.Spec.ClassisServer == nil {
-		return nil, nil
+	node := lifecycleNode{ID: classisServerComponentID}
+	if classisServerRuns(tenant) {
+		node.Dependencies = []componentID{tenantNamespaceComponentID}
 	}
-	return []lifecycleNode{{ID: classisServerComponentID, Dependencies: []componentID{tenantNamespaceComponentID}}},
+	return []lifecycleNode{node},
 		map[componentID]componentOperation{classisServerComponentID: func() (componentResult, error) { return r.reconcileClassisServer(ctx, tenant) }}
+}
+
+// classisServerRuns reports whether the operator runs the server of the
+// tenant: only on a database of type External, because the operator does not
+// deploy the database of type Internal yet. The type changes only from
+// Internal to External, so a server never has to stop.
+func classisServerRuns(tenant *neteye.NetEyeTenant) bool {
+	return tenant.Spec.EffectiveDatabaseType() == neteye.TenantDatabaseExternal
 }
 
 // reconcileClassisServer applies the configuration, the Service, the network
 // policy and the Deployment of the server, then reports the Deployment state.
-// A disabled server loses its Deployment and nothing else.
+// On a database of type Internal it applies nothing.
 func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, tenant *neteye.NetEyeTenant) (componentResult, error) {
-	spec := tenant.Spec.ClassisServer
-	if !spec.Enabled {
-		deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: classisServerName, Namespace: tenant.Namespace}}
-		if err := r.Delete(ctx, deployment); err != nil && !apierrors.IsNotFound(err) {
-			return degradedResult(classisServerComponentID, "DeploymentFailed", err.Error(), r.failureRequeue(), err)
-		}
-		return readyResult(classisServerComponentID, "Disabled", "The Classis Server is disabled")
+	if !classisServerRuns(tenant) {
+		return readyResult(classisServerComponentID, classisServerDatabaseNotDeployedReason, "The Classis Server runs only on a database of type External: the operator does not deploy the database of type Internal yet")
 	}
 	if errors := neteye.ValidateClassisServer(tenant); len(errors) > 0 {
 		err := errors.ToAggregate()

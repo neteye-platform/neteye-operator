@@ -33,8 +33,17 @@ _Avoid_: RDP gateway (the Gateway is the Gateway API resource)
 **Tenant database**:
 The PostgreSQL of a tenant, `spec.database`, shared by the services of the
 tenant that need one: each has a database and a role of its own on it. Its
-type says who runs it; today it is always `External`, run by someone else.
+type says who runs it: `Internal`, the default, is a PostgreSQL in the
+cluster that the operator will run and does not deploy yet; `External` is
+run by someone else.
 _Avoid_: Database cluster (the tenant may not run it)
+
+**Classis Server**:
+The server of a tenant that enrolls the hosts of the tenant and serves them
+their Classis Packages. The type of the tenant database decides whether the
+operator runs it: today only on an `External` database. `spec.classisServer`
+holds its settings and does not turn it on.
+_Avoid_: Fleet Server (its former name)
 
 ### Keycloak identity
 

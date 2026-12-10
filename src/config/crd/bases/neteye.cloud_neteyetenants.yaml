@@ -23,6 +23,9 @@ spec:
     - jsonPath: .spec.version
       name: Version
       type: string
+    - jsonPath: .spec.database.type
+      name: Database
+      type: string
     - jsonPath: .status.currentVersion
       name: Current
       priority: 1
@@ -118,8 +121,11 @@ spec:
                 type: object
               classisServer:
                 description: |-
-                  ClassisServer is the Classis Server of the tenant. When it is not
-                  set, the tenant has none. It needs database.
+                  ClassisServer holds the settings of the Classis Server of the tenant. It
+                  does not turn the server on: the type of the database does. The operator
+                  runs the server on a database of type External, which needs this field
+                  for the credentials of the server. On a database of type Internal the
+                  operator does not run the server yet, and this field must not be set.
                 properties:
                   adminUsersSecretName:
                     description: |-
@@ -148,8 +154,8 @@ spec:
                   dbConnection:
                     description: |-
                       DBConnection is how the server connects to the PostgreSQL of the tenant.
-                      The database and the role must exist, and usernameSecret and
-                      passwordSecret are required.
+                      On a database of type External, the database and the role must exist,
+                      and usernameSecret and passwordSecret are required.
                     properties:
                       dbName:
                         default: classis
@@ -195,12 +201,6 @@ spec:
                         - name
                         type: object
                     type: object
-                  enabled:
-                    default: true
-                    description: |-
-                      Enabled runs the server. When false, the operator removes the Deployment
-                      and leaves the database, the Service and the policies in place.
-                    type: boolean
                   logFormat:
                     default: json
                     description: |-
@@ -228,14 +228,14 @@ spec:
                         maxItems: 32
                         type: array
                     type: object
-                required:
-                - enabled
                 type: object
               database:
+                default: {}
                 description: |-
                   Database is the PostgreSQL of the tenant, shared by the services of the
                   tenant that need one: each service has a database and a role of its own
-                  on it. Once set, it cannot be removed and its type cannot change: moving
+                  on it. The default is a database of type Internal. The type can change
+                  only from Internal to External, while Internal deploys nothing: moving
                   the records to another PostgreSQL is a migration, not an edit.
                 properties:
                   external:
@@ -279,14 +279,16 @@ spec:
                     - host
                     type: object
                   type:
+                    default: Internal
                     description: |-
-                      Type says who runs the database: External for a PostgreSQL that someone
-                      else runs, described by external.
+                      Type says who runs the database: Internal, the default, for a
+                      PostgreSQL in the cluster that the operator will run and does not deploy
+                      yet, or External for a PostgreSQL that someone else runs, described by
+                      external.
                     enum:
+                    - Internal
                     - External
                     type: string
-                required:
-                - type
                 type: object
               displayName:
                 description: |-

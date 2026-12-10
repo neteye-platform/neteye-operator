@@ -39,8 +39,8 @@ func SetupNetEyeTenantWebhookWithManager(mgr ctrl.Manager) error {
 // cannot express: the version transitions, the namespace of a tenant, a
 // display name that is unique among tenants, the addresses that the
 // Gateway of the tenant asks for, which no other Gateway asks for, the rules
-// of spec.database, and the database of the Classis Server, which depends on
-// several fields of the spec. The CRD validates everything that depends on one
+// of spec.database, and the rules of the Classis Server, which depend on the
+// type of the database. The CRD validates everything that depends on one
 // field only.
 type NetEyeTenantValidator struct {
 	reader client.Reader
@@ -74,11 +74,11 @@ func (v *NetEyeTenantValidator) ValidateCreate(ctx context.Context, obj *NetEyeT
 
 // ValidateUpdate validates NetEyeTenant resources on update. The name and the
 // namespace of a resource never change. The version follows the rules of the
-// NetEye resource, the database keeps its type and is never removed, the
-// database of the Classis Server is checked again, and a new display name, or
-// a new address that the Gateway asks for, must be unique. An update of a
-// tenant that is being deleted, such as the removal of its finalizer, is
-// always accepted.
+// NetEye resource, the type of the database changes only from Internal to
+// External, the Classis Server is checked again and keeps its base path, and
+// a new display name, or a new address that the Gateway asks for, must be
+// unique. An update of a tenant that is being deleted, such as the removal of
+// its finalizer, is always accepted.
 func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *NetEyeTenant) (admission.Warnings, error) {
 	if !newObj.DeletionTimestamp.IsZero() {
 		return nil, nil
@@ -112,30 +112,36 @@ func (v *NetEyeTenantValidator) ValidateUpdate(ctx context.Context, oldObj, newO
 	return nil, tenantInvalid(newObj, errors)
 }
 
-// ValidateClassisServer enforces that a Classis Server has the database of the
-// tenant, and that dbConnection names its credentials on an External database.
+// ValidateClassisServer enforces the rules of spec.classisServer that depend
+// on the type of the database. On a database of type External the operator
+// runs the server, and dbConnection names its credentials, which only the
+// user knows. On a database of type Internal the operator does not run the
+// server yet, so spec.classisServer is refused: a later release that runs it
+// can accept the field without a breaking change, and so decide then what the
+// credentials mean when the operator creates them.
 func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
 	server := tenant.Spec.ClassisServer
-	if server == nil {
+	path := field.NewPath("spec", "classisServer")
+	databaseType := tenant.Spec.EffectiveDatabaseType()
+	if databaseType != TenantDatabaseExternal {
+		if server != nil {
+			return field.ErrorList{field.Forbidden(path, fmt.Sprintf("must not be set when spec.database.type is %s: the operator does not run the Classis Server on a database of type %s yet", databaseType, databaseType))}
+		}
 		return nil
+	}
+	if server == nil {
+		return field.ErrorList{field.Required(path, fmt.Sprintf("required when spec.database.type is %s: set dbConnection.usernameSecret and dbConnection.passwordSecret", TenantDatabaseExternal))}
 	}
 	var errors field.ErrorList
 	if err := ValidateClassisServerBasePath(server.BasePath); err != "" {
-		errors = append(errors, field.Invalid(field.NewPath("spec", "classisServer", "basePath"), server.BasePath, err))
-	}
-	database := tenant.Spec.Database
-	if database == nil {
-		return append(errors, field.Required(field.NewPath("spec", "database"), "classisServer needs database"))
+		errors = append(errors, field.Invalid(path.Child("basePath"), server.BasePath, err))
 	}
 	connection := server.DBConnection
-	path := field.NewPath("spec", "classisServer", "dbConnection")
-	if database.Type == TenantDatabaseExternal {
-		if connection == nil || connection.UsernameSecret == nil {
-			errors = append(errors, field.Required(path.Child("usernameSecret"), "required when spec.database.type is External"))
-		}
-		if connection == nil || connection.PasswordSecret == nil {
-			errors = append(errors, field.Required(path.Child("passwordSecret"), "required when spec.database.type is External"))
-		}
+	if connection == nil || connection.UsernameSecret == nil {
+		errors = append(errors, field.Required(path.Child("dbConnection", "usernameSecret"), "required when spec.database.type is External"))
+	}
+	if connection == nil || connection.PasswordSecret == nil {
+		errors = append(errors, field.Required(path.Child("dbConnection", "passwordSecret"), "required when spec.database.type is External"))
 	}
 	return errors
 }
@@ -183,28 +189,43 @@ func validateClassisServerBasePathImmutable(oldObj, newObj *NetEyeTenant) field.
 }
 
 // validateDatabase enforces the rules of spec.database that span its fields:
-// the member of its type is set, the host of an external database is a DNS
-// name or an IP address, the type never changes, and the database is never
-// removed, which would let it come back with another type. oldObj is nil on
-// create. These are not CEL rules because OLM refuses a CRD upgrade that
-// changes one; a later version of the API can move them to CEL.
+// the member of its type is set, and only that member, the host of an
+// external database is a DNS name or an IP address, and the type changes only
+// from Internal to External. A database that is unset, or has no type, is of
+// type Internal, so the removal of an External database is a change of its
+// type. oldObj is nil on create. These are not CEL rules because OLM refuses a
+// CRD upgrade that changes one; a later version of the API can move them to
+// CEL.
+//
+// The change from Internal to External is allowed only because the operator
+// deploys nothing for Internal yet, so no records need a migration. The
+// release that deploys the Internal database makes the type immutable.
 func validateDatabase(oldObj, newObj *NetEyeTenant) field.ErrorList {
 	path := field.NewPath("spec", "database")
+	var errors field.ErrorList
+	newType := newObj.Spec.EffectiveDatabaseType()
+	if oldObj != nil {
+		oldType := oldObj.Spec.EffectiveDatabaseType()
+		allowed := oldType == newType || oldType == TenantDatabaseInternal && newType == TenantDatabaseExternal
+		if !allowed {
+			errors = append(errors, field.Invalid(path.Child("type"), newType, fmt.Sprintf("cannot change from %s to %s: only a change from %s to %s is allowed", oldType, newType, TenantDatabaseInternal, TenantDatabaseExternal)))
+		}
+	}
 	database := newObj.Spec.Database
 	if database == nil {
-		if oldObj != nil && oldObj.Spec.Database != nil {
-			return field.ErrorList{field.Forbidden(path, "must not be removed once set")}
+		return errors
+	}
+	switch newType {
+	case TenantDatabaseExternal:
+		if database.External == nil {
+			errors = append(errors, field.Required(path.Child("external"), "required when type is External"))
 		}
-		return nil
+	case TenantDatabaseInternal:
+		if database.External != nil {
+			errors = append(errors, field.Forbidden(path.Child("external"), fmt.Sprintf("must not be set when type is %s, the default: set type to %s to use an external database", TenantDatabaseInternal, TenantDatabaseExternal)))
+		}
 	}
-	var errors field.ErrorList
-	if oldObj != nil && oldObj.Spec.Database != nil {
-		errors = append(errors, apivalidation.ValidateImmutableField(database.Type, oldObj.Spec.Database.Type, path.Child("type"))...)
-	}
-	if database.Type == TenantDatabaseExternal && database.External == nil {
-		errors = append(errors, field.Required(path.Child("external"), "required when type is External"))
-	}
-	if external := database.External; external != nil && !isHost(external.Host) {
+	if external := database.External; external != nil && newType == TenantDatabaseExternal && !isHost(external.Host) {
 		errors = append(errors, field.Invalid(path.Child("external", "host"), external.Host, "must be a DNS name or an IP address, without a scheme, a port or a path"))
 	}
 	return errors

@@ -101,13 +101,18 @@ type NetEyeTenantSpec struct {
 
 	// Database is the PostgreSQL of the tenant, shared by the services of the
 	// tenant that need one: each service has a database and a role of its own
-	// on it. Once set, it cannot be removed and its type cannot change: moving
+	// on it. The default is a database of type Internal. The type can change
+	// only from Internal to External, while Internal deploys nothing: moving
 	// the records to another PostgreSQL is a migration, not an edit.
 	// +kubebuilder:validation:Optional
+	// +kubebuilder:default={}
 	Database *TenantDatabaseSpec `json:"database,omitempty"`
 
-	// ClassisServer is the Classis Server of the tenant. When it is not
-	// set, the tenant has none. It needs database.
+	// ClassisServer holds the settings of the Classis Server of the tenant. It
+	// does not turn the server on: the type of the database does. The operator
+	// runs the server on a database of type External, which needs this field
+	// for the credentials of the server. On a database of type Internal the
+	// operator does not run the server yet, and this field must not be set.
 	// +kubebuilder:validation:Optional
 	ClassisServer *NetEyeClassisServerSpec `json:"classisServer,omitempty"`
 }
@@ -254,6 +259,15 @@ func (s *NetEyeTenantSpec) EffectiveUseProcedureGates() bool {
 	return s == nil || s.UseProcedureGates == nil || *s.UseProcedureGates
 }
 
+// EffectiveDatabaseType returns the type of the database of the tenant,
+// applying the default for objects that bypassed admission defaulting.
+func (s *NetEyeTenantSpec) EffectiveDatabaseType() TenantDatabaseType {
+	if s == nil || s.Database == nil || s.Database.Type == "" {
+		return DefaultTenantDatabaseType
+	}
+	return s.Database.Type
+}
+
 // EffectiveCABundle returns the CA bundle ConfigMap selector, applying the
 // defaults for objects that bypassed admission defaulting.
 func (s *NetEyeTenantSpec) EffectiveCABundle() NetEyeConfigMapKeySelector {
@@ -338,6 +352,7 @@ type NetEyeAlyvixStatus struct {
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^neteye-tenant-[a-hjkmnp-z2-9]{8}$')",message="metadata.name must be neteye-tenant- followed by an id of 8 characters from abcdefghjkmnpqrstuvwxyz23456789",reason=FieldValueInvalid
 // +kubebuilder:printcolumn:name="Display Name",type=string,JSONPath=`.spec.displayName`
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.spec.version`
+// +kubebuilder:printcolumn:name="Database",type=string,JSONPath=`.spec.database.type`
 // +kubebuilder:printcolumn:name="Current",type=string,JSONPath=`.status.currentVersion`,priority=1
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
