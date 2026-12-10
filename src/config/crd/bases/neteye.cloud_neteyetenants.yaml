@@ -23,6 +23,9 @@ spec:
     - jsonPath: .spec.version
       name: Version
       type: string
+    - jsonPath: .spec.database.type
+      name: Database
+      type: string
     - jsonPath: .status.currentVersion
       name: Current
       priority: 1
