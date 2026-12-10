@@ -180,7 +180,15 @@ With `spec.gateway.managed: false`, in the `NetEye` resource or in the
 
 `spec.database` is the PostgreSQL of a tenant, shared by the services of the
 tenant that need one; each service has a database and a role of its own on
-it. The only type is `External`, a PostgreSQL that someone else runs:
+it. The type says who runs it:
+
+- `Internal`, the default: a PostgreSQL in the cluster that the operator will
+  run. The operator does not deploy it yet, so a tenant of type `Internal`
+  has no database.
+- `External`: a PostgreSQL that someone else runs.
+
+Every tenant has `spec.database`; when you do not set it, it is
+`{type: Internal}`. An `External` database is set like this:
 
 ```yaml
 spec:
@@ -200,8 +208,14 @@ spec:
 
 The services connect with TLS and verify the server certificate. The operator
 creates nothing on the PostgreSQL: the databases and the roles of the services
-must exist. Once set, `spec.database` cannot be removed and its type cannot
-change.
+must exist.
+
+The type can change only from `Internal` to `External`: a normal
+`kubectl apply` of the tenant with `type: External` and `external` is
+enough, and no records move. The type cannot change from `External` back to
+`Internal`, and an `External` database cannot be removed. A later release
+that deploys the `Internal` database makes the type immutable: set
+`External` on the tenants that need it before that upgrade.
 
 ### Procedure gates
 

@@ -4,14 +4,23 @@
 package v1alpha1
 
 // TenantDatabaseType says who runs the database of a tenant.
-// +kubebuilder:validation:Enum=External
+// +kubebuilder:validation:Enum=Internal;External
 type TenantDatabaseType string
 
 const (
+	// TenantDatabaseInternal is a PostgreSQL in the cluster that the operator
+	// will run for the tenant. The operator does not deploy it yet, so a tenant
+	// of type Internal has no database and no service that needs one.
+	TenantDatabaseInternal TenantDatabaseType = "Internal"
+
 	// TenantDatabaseExternal is a PostgreSQL that the operator does not run,
 	// for example a managed PostgreSQL of a cloud provider.
 	TenantDatabaseExternal TenantDatabaseType = "External"
 )
+
+// DefaultTenantDatabaseType is the type of the database of a tenant when
+// spec.database.type is unset.
+const DefaultTenantDatabaseType = TenantDatabaseInternal
 
 // DefaultTenantExternalDatabasePort is the port of an external database when
 // spec.database.external.port is unset.
@@ -20,10 +29,13 @@ const DefaultTenantExternalDatabasePort int32 = 5432
 // TenantDatabaseSpec is the PostgreSQL of a tenant: the member named by type
 // describes it.
 type TenantDatabaseSpec struct {
-	// Type says who runs the database: External for a PostgreSQL that someone
-	// else runs, described by external.
-	// +kubebuilder:validation:Required
-	Type TenantDatabaseType `json:"type"`
+	// Type says who runs the database: Internal, the default, for a
+	// PostgreSQL in the cluster that the operator will run and does not deploy
+	// yet, or External for a PostgreSQL that someone else runs, described by
+	// external.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:default=Internal
+	Type TenantDatabaseType `json:"type,omitempty"`
 
 	// External is the PostgreSQL of type External.
 	// +kubebuilder:validation:Optional

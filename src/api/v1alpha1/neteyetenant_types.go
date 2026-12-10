@@ -99,9 +99,11 @@ type NetEyeTenantSpec struct {
 
 	// Database is the PostgreSQL of the tenant, shared by the services of the
 	// tenant that need one: each service has a database and a role of its own
-	// on it. Once set, it cannot be removed and its type cannot change: moving
+	// on it. The default is a database of type Internal. The type can change
+	// only from Internal to External, while Internal deploys nothing: moving
 	// the records to another PostgreSQL is a migration, not an edit.
 	// +kubebuilder:validation:Optional
+	// +kubebuilder:default={}
 	Database *TenantDatabaseSpec `json:"database,omitempty"`
 }
 
@@ -245,6 +247,15 @@ func (s *NetEyeAlyvixSpec) EffectiveRDPPorts() []int32 {
 // defaulting to true for objects that bypassed admission defaulting.
 func (s *NetEyeTenantSpec) EffectiveUseProcedureGates() bool {
 	return s == nil || s.UseProcedureGates == nil || *s.UseProcedureGates
+}
+
+// EffectiveDatabaseType returns the type of the database of the tenant,
+// applying the default for objects that bypassed admission defaulting.
+func (s *NetEyeTenantSpec) EffectiveDatabaseType() TenantDatabaseType {
+	if s == nil || s.Database == nil || s.Database.Type == "" {
+		return DefaultTenantDatabaseType
+	}
+	return s.Database.Type
 }
 
 // EffectiveCABundle returns the CA bundle ConfigMap selector, applying the
