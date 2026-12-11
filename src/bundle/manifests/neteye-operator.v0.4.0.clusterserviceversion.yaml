@@ -454,13 +454,35 @@ spec:
                   value: ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f
                 - name: RELATED_IMAGE_OTEL_COLLECTOR
                   value: docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+<<<<<<< HEAD:src/bundle/manifests/neteye-operator.v0.4.0.clusterserviceversion.yaml
                 - name: RELATED_IMAGE_EDOT_GATEWAY
                   value: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1
                 - name: RELATED_IMAGE_GUACAMOLE
+=======
+                - name: RELATED_IMAGE_EDOT_GATEWAY_4_51
+                  value: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161
+                - name: RELATED_IMAGE_GUACAMOLE_4_51
+>>>>>>> 82558ca (chore(deps): update elastic-otel-collector to 9.5.7 (#189)):src/bundle/manifests/neteye-operator.v0.5.1.clusterserviceversion.yaml
                   value: docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
                 - name: RELATED_IMAGE_GUACD
                   value: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+<<<<<<< HEAD:src/bundle/manifests/neteye-operator.v0.4.0.clusterserviceversion.yaml
                 image: ghcr.io/neteye-platform/neteye-operator:0.4.0
+=======
+                - name: RELATED_IMAGE_KEYCLOAK_4_52
+                  value: ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f
+                - name: RELATED_IMAGE_OTEL_COLLECTOR_4_52
+                  value: docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+                - name: RELATED_IMAGE_EDOT_GATEWAY_4_52
+                  value: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161
+                - name: RELATED_IMAGE_GUACAMOLE_4_52
+                  value: docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
+                - name: RELATED_IMAGE_GUACD_4_52
+                  value: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+                - name: RELATED_IMAGE_VULNERABILITY_MANAGEMENT_4_52
+                  value: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
+                image: ghcr.io/neteye-platform/neteye-operator:0.5.1
+>>>>>>> 82558ca (chore(deps): update elastic-otel-collector to 9.5.7 (#189)):src/bundle/manifests/neteye-operator.v0.5.1.clusterserviceversion.yaml
                 imagePullPolicy: Always
                 name: manager
                 ports:
@@ -546,14 +568,37 @@ spec:
   - image: ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f
     name: neteye-keycloak
   - image: docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+<<<<<<< HEAD:src/bundle/manifests/neteye-operator.v0.4.0.clusterserviceversion.yaml
     name: neteye-otel-collector
   - image: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1
     name: neteye-edot-gateway
+=======
+    name: neteye-otel-collector-4-51
+  - image: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161
+    name: neteye-edot-gateway-4-51
+>>>>>>> 82558ca (chore(deps): update elastic-otel-collector to 9.5.7 (#189)):src/bundle/manifests/neteye-operator.v0.5.1.clusterserviceversion.yaml
   - image: docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
     name: neteye-guacamole
   - image: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+<<<<<<< HEAD:src/bundle/manifests/neteye-operator.v0.4.0.clusterserviceversion.yaml
     name: neteye-guacd
   version: 0.4.0
+=======
+    name: neteye-guacd-4-51
+  - image: ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f
+    name: neteye-keycloak-4-52
+  - image: docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+    name: neteye-otel-collector-4-52
+  - image: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161
+    name: neteye-edot-gateway-4-52
+  - image: docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
+    name: neteye-guacamole-4-52
+  - image: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
+    name: neteye-guacd-4-52
+  - image: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
+    name: neteye-vulnerability-management-4-52
+  version: 0.5.1
+>>>>>>> 82558ca (chore(deps): update elastic-otel-collector to 9.5.7 (#189)):src/bundle/manifests/neteye-operator.v0.5.1.clusterserviceversion.yaml
   webhookdefinitions:
   - admissionReviewVersions:
     - v1
