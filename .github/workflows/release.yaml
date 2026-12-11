@@ -49,6 +49,19 @@ jobs:
       release: ${{ steps.commit.outputs.tested == 'true' && steps.releasable.outputs.release || 'false' }}
       sha: ${{ steps.commit.outputs.sha }}
     steps:
+      # A manual dispatch runs the copy of this file on the branch it is
+      # dispatched on. Copies on release branches may predate release-branch
+      # support and would release main under that branch's version, so only
+      # main's copy may run. Release a release/X.Y branch by dispatching on
+      # main with release-branch set to it.
+      - name: Require dispatch on main
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          echo "::error::Dispatch this workflow on main, not $REF. To release a release/X.Y branch, dispatch it on main with release-branch: release/X.Y." >&2
+          exit 1
+
       # A release branch publishes a bugfix release of its line: its version
       # comes from its own tags and it never changes the default channel.
       - name: Resolve release branch
