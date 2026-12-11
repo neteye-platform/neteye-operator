@@ -4,7 +4,7 @@ metadata:
   annotations:
     alm-examples: '[{"apiVersion":"neteye.cloud/v1alpha1","kind":"NetEye","metadata":{"name":"neteye-sample"},"spec":{"version":"4.52","gateway":{"name":"neteye","className":"cilium"},"internalCertificateIssuerRef":"neteye-internal-issuer","identity":{"hostname":"keycloak.example.com","dbConnection":{"host":"mariadb.example.com","dbName":"keycloak","usernameSecret":{"name":"keycloak-db-secret","key":"username"},"passwordSecret":{"name":"keycloak-db-secret","key":"password"}}},"elasticStack":{"enabled":true,"elasticsearchEndpoints":["https://192.0.2.10:9200"],"telemetry":{"otelCollector":{},"edotGateway":{}}}}}]'
     capabilities: Basic Install
-  name: neteye-operator.v0.4.1
+  name: neteye-operator.v0.6.0
   namespace: placeholder
 spec:
   apiservicedefinitions: {}
@@ -472,7 +472,7 @@ spec:
                   value: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
                 - name: RELATED_IMAGE_VULNERABILITY_MANAGEMENT_4_52
                   value: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
-                image: ghcr.io/neteye-platform/neteye-operator:0.4.1
+                image: ghcr.io/neteye-platform/neteye-operator:0.6.0
                 imagePullPolicy: Always
                 name: manager
                 ports:
@@ -577,7 +577,7 @@ spec:
     name: neteye-guacd-4-52
   - image: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
     name: neteye-vulnerability-management-4-52
-  version: 0.4.1
+  version: 0.6.0
   webhookdefinitions:
   - admissionReviewVersions:
     - v1
