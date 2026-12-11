@@ -566,7 +566,7 @@ var netEyeVersionMap = map[string]NetEyeComponents{
 	},
 	// The current NetEye line: Renovate updates only the images below.
 	"4.52": {
-		KeycloakImage:                "ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f",
+		KeycloakImage:                "ghcr.io/neteye-platform/neteye-keycloak:1.1.6@sha256:707db631cc3f282e521a3dec449d0b8f010dac9bfa8c28ef367b4956f1a569e3",
 		OTelCollectorImage:           "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea",
 		EDOTGatewayImage:             "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161",
 		GuacamoleImage:               "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
