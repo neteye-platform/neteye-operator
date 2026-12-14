@@ -83,6 +83,28 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
+      # Upstream, olmv1-ca lives 90 days and gets a new key at every renewal (rotationPolicy: Always), and
+      # catalogd-service-cert and operator-controller-cert, created at the same time, are renewed in the same
+      # second. cert-manager renews each Certificate on its own, so a leaf can be signed with the key that the
+      # CA is replacing: nothing that trusts olmv1-ca can then reach catalogd until the leaf is issued again.
+      # A CA of 10 years that keeps its key when renewed signs every leaf with the same key.
+      - name: Make the olmv1 CA long-lived and keep its key
+        run: |
+          CA=helm/olmv1/templates/cert-manager/certificate-cert-manager-olmv1-ca.yml
+          if ! grep -qx '  isCA: true' "$CA" || [ "$(grep -cx '    rotationPolicy: Always' "$CA")" != 1 ] || grep -q '^  duration:' "$CA"; then
+            echo "::error::$CA does not have the expected layout, the chart layout changed"
+            exit 1
+          fi
+          sed -i -e 's/^    rotationPolicy: Always$/    rotationPolicy: Never/' -e '/^  isCA: true$/a\  duration: 87600h' "$CA"
+          spec="$(helm template olmv1 helm/olmv1 --set options.certManager.enabled=true \
+            --show-only templates/cert-manager/certificate-cert-manager-olmv1-ca.yml |
+            yq -o=json -I=0 '.spec | {"duration": .duration, "isCA": .isCA, "rotationPolicy": .privateKey.rotationPolicy}')"
+          echo "$spec"
+          if [ "$spec" != '{"duration":"87600h","isCA":true,"rotationPolicy":"Never"}' ]; then
+            echo "::error::the olmv1-ca Certificate was not changed as expected"
+            exit 1
+          fi
+
       - name: Log in to GHCR
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
