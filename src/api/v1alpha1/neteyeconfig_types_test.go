@@ -623,6 +623,22 @@ func TestRelatedImagesCoverEveryLineAndOperand(t *testing.T) {
 	}
 }
 
+// The vulnerability management module starts with 4.52: the previous line
+// advertises no image for it.
+func TestTheVulnerabilityManagementIsOnlyOnTheCurrentLine(t *testing.T) {
+	if image := netEyeVersionMap[PreviousNetEyeVersion].VulnerabilityManagementImage; image != "" {
+		t.Errorf("%s ships the vulnerability management image %q, want none", PreviousNetEyeVersion, image)
+	}
+	if netEyeVersionMap[CurrentNetEyeVersion].VulnerabilityManagementImage == "" {
+		t.Errorf("%s ships no vulnerability management image", CurrentNetEyeVersion)
+	}
+	for _, image := range RelatedImages() {
+		if strings.HasPrefix(image.Name, "neteye-vulnerability-management-") && !strings.HasSuffix(image.Name, strings.ReplaceAll(CurrentNetEyeVersion, ".", "-")) {
+			t.Errorf("related image %+v is on a line without the module", image)
+		}
+	}
+}
+
 // Renovate finds the current line by this comment, so it must stay on it.
 func TestRenovateMarkerIsOnTheCurrentLine(t *testing.T) {
 	source, err := os.ReadFile("neteyeconfig_types.go")

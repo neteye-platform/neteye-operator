@@ -266,6 +266,9 @@ func TestKeycloakInstanceSpecTelemetrySignals(t *testing.T) {
 			if spec["startOptimized"] != false {
 				t.Errorf("startOptimized = %#v, want false", spec["startOptimized"])
 			}
+			if want := map[string]any{"strategy": "Auto"}; !reflect.DeepEqual(spec["update"], want) {
+				t.Errorf("update = %#v, want %#v", spec["update"], want)
+			}
 		})
 	}
 }

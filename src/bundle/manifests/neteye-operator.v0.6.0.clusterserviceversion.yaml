@@ -4,7 +4,7 @@ metadata:
   annotations:
     alm-examples: '[{"apiVersion":"neteye.cloud/v1alpha1","kind":"NetEye","metadata":{"name":"neteye-sample"},"spec":{"version":"4.52","gateway":{"name":"neteye","className":"cilium"},"internalCertificateIssuerRef":"neteye-internal-issuer","identity":{"hostname":"keycloak.example.com","dbConnection":{"host":"mariadb.example.com","dbName":"keycloak","usernameSecret":{"name":"keycloak-db-secret","key":"username"},"passwordSecret":{"name":"keycloak-db-secret","key":"password"}}},"elasticStack":{"enabled":true,"elasticsearchEndpoints":["https://192.0.2.10:9200"],"telemetry":{"otelCollector":{},"edotGateway":{}}}}}]'
     capabilities: Basic Install
-  name: neteye-operator.v0.5.1
+  name: neteye-operator.v0.6.0
   namespace: placeholder
 spec:
   apiservicedefinitions: {}
@@ -451,21 +451,21 @@ spec:
                     fieldRef:
                       fieldPath: spec.serviceAccountName
                 - name: RELATED_IMAGE_KEYCLOAK_4_51
-                  value: ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9
+                  value: ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f
                 - name: RELATED_IMAGE_OTEL_COLLECTOR_4_51
                   value: docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
                 - name: RELATED_IMAGE_EDOT_GATEWAY_4_51
-                  value: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1
+                  value: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161
                 - name: RELATED_IMAGE_GUACAMOLE_4_51
                   value: docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
                 - name: RELATED_IMAGE_GUACD_4_51
                   value: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
                 - name: RELATED_IMAGE_KEYCLOAK_4_52
-                  value: ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9
+                  value: ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f
                 - name: RELATED_IMAGE_OTEL_COLLECTOR_4_52
                   value: docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
                 - name: RELATED_IMAGE_EDOT_GATEWAY_4_52
-                  value: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1
+                  value: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161
                 - name: RELATED_IMAGE_GUACAMOLE_4_52
                   value: docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
                 - name: RELATED_IMAGE_GUACD_4_52
@@ -474,7 +474,9 @@ spec:
                   value: ghcr.io/neteye-platform/classis-server:0.5.0@sha256:4c79d63fd28e4f19d35bd8d1f50f56e531858c4c2308e71fbb734f0d8e1dbd92
                 - name: RELATED_IMAGE_CLASSIS_PACKAGES_4_52
                   value: ghcr.io/neteye-platform/classis-packages:0.5.0@sha256:38f17de9ce1b801903d59009a58ed7a806915de4656252d4e5a183dcde8de307
-                image: ghcr.io/neteye-platform/neteye-operator:0.5.1
+                - name: RELATED_IMAGE_VULNERABILITY_MANAGEMENT_4_52
+                  value: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
+                image: ghcr.io/neteye-platform/neteye-operator:0.6.0
                 imagePullPolicy: Always
                 name: manager
                 ports:
@@ -557,21 +559,21 @@ spec:
     name: Wuerth IT | Italy
     url: https://your.domain
   relatedImages:
-  - image: ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9
+  - image: ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f
     name: neteye-keycloak-4-51
   - image: docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
     name: neteye-otel-collector-4-51
-  - image: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1
+  - image: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161
     name: neteye-edot-gateway-4-51
   - image: docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
     name: neteye-guacamole-4-51
   - image: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
     name: neteye-guacd-4-51
-  - image: ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9
+  - image: ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f
     name: neteye-keycloak-4-52
   - image: docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
     name: neteye-otel-collector-4-52
-  - image: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1
+  - image: docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161
     name: neteye-edot-gateway-4-52
   - image: docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40
     name: neteye-guacamole-4-52
@@ -581,7 +583,9 @@ spec:
     name: neteye-classis-server-4-52
   - image: ghcr.io/neteye-platform/classis-packages:0.5.0@sha256:38f17de9ce1b801903d59009a58ed7a806915de4656252d4e5a183dcde8de307
     name: neteye-classis-packages-4-52
-  version: 0.5.1
+  - image: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
+    name: neteye-vulnerability-management-4-52
+  version: 0.6.0
   webhookdefinitions:
   - admissionReviewVersions:
     - v1

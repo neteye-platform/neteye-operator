@@ -34,6 +34,8 @@ type NetEyeComponents struct {
 	// init container of the Classis Server copies into the pod. It names the
 	// same Classis version as ClassisServerImage.
 	ClassisPackagesImage string
+	// Full image reference for the vulnerability management service container.
+	VulnerabilityManagementImage string
 }
 
 // NetEyeSecretKeySelector identifies one key inside a Secret in the NetEye CR
@@ -561,34 +563,37 @@ func (s *NetEyeGatewaySpec) EffectiveManaged() bool {
 // must also reach its release branch, since users upgrade from there.
 var netEyeVersionMap = map[string]NetEyeComponents{
 	"4.51": {
-		KeycloakImage:      "ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9",
+		KeycloakImage:      "ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f",
 		OTelCollectorImage: "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea",
-		EDOTGatewayImage:   "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1",
+		EDOTGatewayImage:   "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161",
 		GuacamoleImage:     "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
 		GuacdImage:         "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
+		// No vulnerability management: the module starts with 4.52.
 	},
 	// The current NetEye line: Renovate updates only the images below.
 	"4.52": {
-		KeycloakImage:        "ghcr.io/neteye-platform/neteye-keycloak:1.0.11@sha256:9aa0fa01771989e03911e6d00e81e3c279bc2ac925615466d2633fb40c2641c9",
-		OTelCollectorImage:   "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea",
-		EDOTGatewayImage:     "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.6@sha256:9caf6481865156cc1ae52992be3b0596719a849501d677e36f38312e8c8ee0f1",
-		GuacamoleImage:       "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
-		GuacdImage:           "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
-		ClassisServerImage:   "ghcr.io/neteye-platform/classis-server:0.5.0@sha256:4c79d63fd28e4f19d35bd8d1f50f56e531858c4c2308e71fbb734f0d8e1dbd92",
-		ClassisPackagesImage: "ghcr.io/neteye-platform/classis-packages:0.5.0@sha256:38f17de9ce1b801903d59009a58ed7a806915de4656252d4e5a183dcde8de307",
+		KeycloakImage:                "ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f",
+		OTelCollectorImage:           "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea",
+		EDOTGatewayImage:             "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161",
+		GuacamoleImage:               "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
+		GuacdImage:                   "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
+		ClassisServerImage:           "ghcr.io/neteye-platform/classis-server:0.5.0@sha256:4c79d63fd28e4f19d35bd8d1f50f56e531858c4c2308e71fbb734f0d8e1dbd92",
+		ClassisPackagesImage:         "ghcr.io/neteye-platform/classis-packages:0.5.0@sha256:38f17de9ce1b801903d59009a58ed7a806915de4656252d4e5a183dcde8de307",
+		VulnerabilityManagementImage: "ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9",
 	},
 }
 
 const (
 	// The RelatedImage*Env prefixes name the variables that override an operand
 	// image of one NetEye line; RelatedImageEnv adds the line.
-	RelatedImageKeycloakEnv        = "RELATED_IMAGE_KEYCLOAK"
-	RelatedImageOTelCollectorEnv   = "RELATED_IMAGE_OTEL_COLLECTOR"
-	RelatedImageEDOTGatewayEnv     = "RELATED_IMAGE_EDOT_GATEWAY"
-	RelatedImageGuacamoleEnv       = "RELATED_IMAGE_GUACAMOLE"
-	RelatedImageGuacdEnv           = "RELATED_IMAGE_GUACD"
-	RelatedImageClassisServerEnv   = "RELATED_IMAGE_CLASSIS_SERVER"
-	RelatedImageClassisPackagesEnv = "RELATED_IMAGE_CLASSIS_PACKAGES"
+	RelatedImageKeycloakEnv                = "RELATED_IMAGE_KEYCLOAK"
+	RelatedImageOTelCollectorEnv           = "RELATED_IMAGE_OTEL_COLLECTOR"
+	RelatedImageEDOTGatewayEnv             = "RELATED_IMAGE_EDOT_GATEWAY"
+	RelatedImageGuacamoleEnv               = "RELATED_IMAGE_GUACAMOLE"
+	RelatedImageGuacdEnv                   = "RELATED_IMAGE_GUACD"
+	RelatedImageClassisServerEnv           = "RELATED_IMAGE_CLASSIS_SERVER"
+	RelatedImageClassisPackagesEnv         = "RELATED_IMAGE_CLASSIS_PACKAGES"
+	RelatedImageVulnerabilityManagementEnv = "RELATED_IMAGE_VULNERABILITY_MANAGEMENT"
 	// DefaultCABundleConfigMapName and DefaultCABundleKey select the optional
 	// CA bundle when spec.caBundle is unset.
 	DefaultCABundleConfigMapName = "neteye-ca-bundle"
@@ -611,6 +616,7 @@ var operandImages = []struct {
 	{"neteye-guacd", RelatedImageGuacdEnv, func(c *NetEyeComponents) *string { return &c.GuacdImage }},
 	{"neteye-classis-server", RelatedImageClassisServerEnv, func(c *NetEyeComponents) *string { return &c.ClassisServerImage }},
 	{"neteye-classis-packages", RelatedImageClassisPackagesEnv, func(c *NetEyeComponents) *string { return &c.ClassisPackagesImage }},
+	{"neteye-vulnerability-management", RelatedImageVulnerabilityManagementEnv, func(c *NetEyeComponents) *string { return &c.VulnerabilityManagementImage }},
 }
 
 // RelatedImageEnv names the variable that overrides one operand image of a
@@ -645,8 +651,7 @@ type RelatedImage struct {
 }
 
 // RelatedImages returns the operand images of every supported NetEye line,
-// ordered by line. A line that does not run an operand, such as a line before
-// the Classis Server, has no image for it and advertises none.
+// ordered by line. An operand that a line does not ship has no entry.
 func RelatedImages() []RelatedImage {
 	var images []RelatedImage
 	for _, version := range SupportedVersions() {

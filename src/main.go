@@ -25,6 +25,7 @@ import (
 	"github.com/neteye-platform/neteye-operator/internal/elasticstack"
 	"github.com/neteye-platform/neteye-operator/internal/keycloak"
 	"github.com/neteye-platform/neteye-operator/internal/tenantgateway"
+	"github.com/neteye-platform/neteye-operator/internal/vulnerabilitymanagement"
 )
 
 var (
@@ -191,16 +192,17 @@ func main() {
 	}
 	operatorUsername := operatorUsernameFromEnv()
 	if err := (&controllers.NetEyeTenantReconciler{
-		Client:                     mgr.GetClient(),
-		Log:                        ctrl.Log.WithName("neteye-tenant-reconciler"),
-		Scheme:                     mgr.GetScheme(),
-		APIReader:                  mgr.GetAPIReader(),
-		RDPComponent:               alyvix.NewRDPComponent(mgr.GetClient()),
-		GatewayComponent:           tenantgateway.NewComponent(mgr.GetClient()),
-		OperatorUsername:           operatorUsername,
-		FailureRequeueAfter:        failureRequeue,
-		ProgressingRequeueAfter:    waitForProgressingRequeue,
-		ReconciliationRequeueAfter: reconciliationRequeue,
+		Client:                           mgr.GetClient(),
+		Log:                              ctrl.Log.WithName("neteye-tenant-reconciler"),
+		Scheme:                           mgr.GetScheme(),
+		APIReader:                        mgr.GetAPIReader(),
+		RDPComponent:                     alyvix.NewRDPComponent(mgr.GetClient()),
+		VulnerabilityManagementComponent: vulnerabilitymanagement.NewComponent(mgr.GetClient()),
+		GatewayComponent:                 tenantgateway.NewComponent(mgr.GetClient()),
+		OperatorUsername:                 operatorUsername,
+		FailureRequeueAfter:              failureRequeue,
+		ProgressingRequeueAfter:          waitForProgressingRequeue,
+		ReconciliationRequeueAfter:       reconciliationRequeue,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create NetEyeTenant controller")
 		os.Exit(1)
