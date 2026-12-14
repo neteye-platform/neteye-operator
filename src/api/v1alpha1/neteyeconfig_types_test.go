@@ -4,6 +4,7 @@
 package v1alpha1
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
@@ -632,5 +633,44 @@ func TestRenovateMarkerIsOnTheCurrentLine(t *testing.T) {
 	matches := marker.FindAllSubmatch(source, -1)
 	if len(matches) != 1 || string(matches[0][1]) != CurrentNetEyeVersion {
 		t.Fatalf("marker matches = %q, want one on %q", matches, CurrentNetEyeVersion)
+	}
+}
+
+// The Classis Server and its Packages come from one Classis release, and their
+// tags must match, so Renovate must update both images in one pull request:
+// both must end on the same fixed groupSlug. Renovate applies every matching
+// rule in order, and a later groupSlug replaces an earlier one. The rule for
+// each operand image matches every image and templates its groupSlug on the
+// image, so a rule that names both images must come after it. Of the matchers,
+// the test reads only matchPackageNames, the one that these rules differ by.
+func TestRenovateUpdatesTheClassisImagesTogether(t *testing.T) {
+	source, err := os.ReadFile("../../../renovate.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		PackageRules []struct {
+			MatchPackageNames []string `json:"matchPackageNames"`
+			GroupSlug         string   `json:"groupSlug"`
+		} `json:"packageRules"`
+	}
+	if err := json.Unmarshal(source, &config); err != nil {
+		t.Fatal(err)
+	}
+	groupSlug := func(image string) string {
+		name, _, _ := strings.Cut(image, "@")
+		name = name[:strings.LastIndex(name, ":")]
+		slug := ""
+		for _, rule := range config.PackageRules {
+			if rule.GroupSlug != "" && (rule.MatchPackageNames == nil || slices.Contains(rule.MatchPackageNames, name)) {
+				slug = rule.GroupSlug
+			}
+		}
+		return slug
+	}
+	images := netEyeVersionMap[CurrentNetEyeVersion]
+	server, packages := groupSlug(images.ClassisServerImage), groupSlug(images.ClassisPackagesImage)
+	if server == "" || strings.Contains(server, "{{") || server != packages {
+		t.Errorf("Renovate groups the Classis Server image as %q and the Packages image as %q, want one fixed groupSlug", server, packages)
 	}
 }
