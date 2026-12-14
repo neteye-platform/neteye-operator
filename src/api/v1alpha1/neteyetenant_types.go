@@ -40,7 +40,9 @@ const (
 	TenantDisplayNameAnnotation = "neteye.cloud/tenant-display-name"
 )
 
-// NetEyeTenantSpec defines the desired state of a NetEye tenant.
+// NetEyeTenantSpec defines the desired state of a NetEye tenant. The rules
+// that tie classisServer to database are checked by the validating webhook,
+// not by CEL: OLM refuses a CRD upgrade that adds a validation rule to spec.
 type NetEyeTenantSpec struct {
 	// Version is the NetEye product version string of the tenant, e.g. "4.51".
 	// The rules are the same as for the version of the NetEye resource: a new
@@ -105,6 +107,14 @@ type NetEyeTenantSpec struct {
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:default={}
 	Database *TenantDatabaseSpec `json:"database,omitempty"`
+
+	// ClassisServer holds the settings of the Classis Server of the tenant. It
+	// does not turn the server on: the type of the database does. The operator
+	// runs the server on a database of type External, which needs this field
+	// for the credentials of the server. On a database of type Internal the
+	// operator does not run the server yet, and this field must not be set.
+	// +kubebuilder:validation:Optional
+	ClassisServer *NetEyeClassisServerSpec `json:"classisServer,omitempty"`
 
 	// VulnerabilityManagement enables the vulnerability management feature
 	// module for the tenant. The service stores the current findings of the
@@ -485,6 +495,7 @@ type NetEyeAlyvixStatus struct {
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^neteye-tenant-[a-hjkmnp-z2-9]{8}$')",message="metadata.name must be neteye-tenant- followed by an id of 8 characters from abcdefghjkmnpqrstuvwxyz23456789",reason=FieldValueInvalid
 // +kubebuilder:printcolumn:name="Display Name",type=string,JSONPath=`.spec.displayName`
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.spec.version`
+// +kubebuilder:printcolumn:name="Database",type=string,JSONPath=`.spec.database.type`
 // +kubebuilder:printcolumn:name="Current",type=string,JSONPath=`.status.currentVersion`,priority=1
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

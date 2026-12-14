@@ -71,8 +71,9 @@ not select the Issuer.
 - The Gateway always has the HTTPS listener `tenant`, on the domain of the
   tenant `tenant-<tenant>.neteyelocal`, and one HTTPS listener for each service
   that the tenant enables, on the hostname of the service: `guacamole` while
-  the tenant enables Alyvix. Each listener accepts only the routes of the
-  tenant namespace. The Gateway has no HTTP listener.
+  the tenant enables Alyvix, and `classis` while the Classis Server runs. Each
+  listener accepts only the routes of the tenant namespace. The Gateway has no
+  HTTP listener.
 - Each listener has its own certificate (`neteye-gateway-<listener>`, Secret
   `neteye-gateway-<listener>-tls`), signed by the Issuer `neteye-tenant-ca`
   of the tenant namespace. That Issuer signs with the CA of the tenant: the
@@ -150,6 +151,11 @@ spec:
     external:
       host: postgres.example.com
       caSecret: {name: vm-db-ca, key: ca.crt}
+  # Required on a database of type External: see Classis Server of a tenant.
+  classisServer:
+    dbConnection:
+      usernameSecret: {name: classis-db, key: username}
+      passwordSecret: {name: classis-db, key: password}
 ```
 
 - **No Keycloak clients.** The operator creates none. The service accepts the
@@ -289,11 +295,82 @@ creates nothing on the PostgreSQL: the databases and the roles of the services
 must exist.
 
 The type can change only from `Internal` to `External`: a normal
-`kubectl apply` of the tenant with `type: External` and `external` is
-enough, and no records move. The type cannot change from `External` back to
-`Internal`, and an `External` database cannot be removed. A later release
-that deploys the `Internal` database makes the type immutable: set
-`External` on the tenants that need it before that upgrade.
+`kubectl apply` of the tenant with `type: External`, `external` and
+`classisServer` (see the next section) is enough, and no records move. The
+type cannot change from `External` back to `Internal`, and an `External`
+database cannot be removed. A later release that deploys the `Internal`
+database makes the type immutable: set `External` on the tenants that need it
+before that upgrade.
+
+`kubectl get neteyetenant` shows the type in the `Database` column.
+
+### Classis Server of a tenant
+
+The type of the database decides whether the operator runs the Classis Server
+of a tenant. `spec.classisServer` holds the settings of the server and does
+not turn it on:
+
+- `External`: the operator runs the server. `spec.classisServer` is required,
+  with the credentials of the server on the PostgreSQL, because only you know
+  them. The database (by default `classis`) and the role must exist.
+- `Internal`: the operator does not run the server yet, and admission refuses
+  `spec.classisServer`. A later release runs the server on `Internal` too,
+  with credentials that the operator creates.
+
+```yaml
+spec:
+  database:
+    type: External
+    external:
+      host: pg.example.com
+      caSecret:
+        name: tenant-db-ca
+        key: ca.crt
+  classisServer:
+    # The default is /classis. It cannot change once the server runs.
+    basePath: /classis
+    dbConnection:
+      # The default is classis.
+      dbName: classis
+      usernameSecret:
+        name: classis-db
+        key: username
+      passwordSecret:
+        name: classis-db
+        key: password
+```
+
+The Agent plane of the server is on `classis.tenant-<tenant>.neteyelocal`, on
+the listener `classis` of the Gateway of the tenant. The route
+`classis-server` sends every request under `spec.classisServer.basePath`
+(default `/classis`) to the Service `classis-server` on port 4320, without
+rewriting the path. With `spec.gateway.managed: false`, in the `NetEye`
+resource or in the tenant, the operator creates no route: route the hostname
+to the Service yourself.
+
+The proxy of the PCS nodes publishes the Agent plane on 443 under the base
+path and forwards it, with the path as it is, to the hostname:
+
+- The operator publishes no DNS record. The proxy resolves the hostname to the
+  address of the Gateway that the route `classis-server` attaches to: the
+  Gateway in its `spec.parentRefs`, and the address in `status.addresses` of
+  that Gateway. Resolve it again after a rename of the Gateway, which gets a
+  new address unless its annotations ask for one.
+
+  ```sh
+  gateway=$(kubectl -n <namespace> get httproute classis-server \
+    -o jsonpath='{.spec.parentRefs[0].name}')
+  kubectl -n <namespace> get gateway "$gateway" \
+    -o jsonpath='{.spec.listeners[?(@.name=="classis")].hostname} {.status.addresses[0].value}'
+  ```
+
+- The proxy trusts the root CA of `spec.internalCertificateIssuerRef` of the
+  `NetEye` resource, with a chain depth of 2, as for the other listeners of
+  the Gateway of the tenant.
+- The proxy appends the address of the agent to `X-Forwarded-For`, and the
+  Gateway appends the address of the PCS node after it. The server counts a
+  peer under the right-most entry, so it counts every agent behind one PCS
+  node as one peer, for its admission failures and its rate.
 
 ### Procedure gates
 

@@ -95,6 +95,55 @@ func TestNetEyeTenantAlyvixEnabledAndEffectiveRDPPorts(t *testing.T) {
 	}
 }
 
+// TestGeneratedCRDHasNoImageNorObjectStore keeps out of the spec the images,
+// which come from the operator for the NetEye version, and an object store: the
+// Classis Server keeps its artifacts in its pod.
+func TestGeneratedCRDHasNoImageNorObjectStore(t *testing.T) {
+	data, err := os.ReadFile("../../config/crd/bases/neteye.cloud_neteyetenants.yaml")
+	if err != nil {
+		t.Fatalf("read generated NetEyeTenant CRD: %v", err)
+	}
+	var parsed map[string]any
+	if err := yaml.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("parse generated NetEyeTenant CRD: %v", err)
+	}
+	properties := map[string]bool{}
+	var walk func(node any)
+	walk = func(node any) {
+		switch node := node.(type) {
+		case map[string]any:
+			if props, ok := node["properties"].(map[string]any); ok {
+				for name := range props {
+					properties[name] = true
+				}
+			}
+			for _, child := range node {
+				walk(child)
+			}
+		case []any:
+			for _, child := range node {
+				walk(child)
+			}
+		}
+	}
+	versions, _ := parsed["spec"].(map[string]any)["versions"].([]any)
+	if len(versions) != 1 {
+		t.Fatalf("generated CRD has %d versions, want 1", len(versions))
+	}
+	schema := versions[0].(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any)
+	walk(schema["properties"].(map[string]any)["spec"])
+	for _, field := range []string{"image", "imageName", "instances", "hostname", "blobs", "objectStorage", "provider"} {
+		if properties[field] {
+			t.Errorf("generated CRD still has the field %q", field)
+		}
+	}
+	for _, field := range []string{"database", "dbConnection"} {
+		if !properties[field] {
+			t.Errorf("generated CRD has no field %q", field)
+		}
+	}
+}
+
 func TestTheGatewayOfATenantHasItsDefaultsWhenUnset(t *testing.T) {
 	for name, gateway := range map[string]*NetEyeTenantGatewaySpec{"no gateway": nil, "empty gateway": {}} {
 		if !gateway.EffectiveManaged() {

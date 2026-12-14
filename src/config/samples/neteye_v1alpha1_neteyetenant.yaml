@@ -36,3 +36,9 @@ spec:
   #   dbConnection:
   #     usernameSecret: {name: vm-db, key: username}
   #     passwordSecret: {name: vm-db, key: password}
+  # On a database of type External the operator also runs the Classis Server,
+  # which needs the credentials of its own role.
+  # classisServer:
+  #   dbConnection:
+  #     usernameSecret: {name: classis-db, key: username}
+  #     passwordSecret: {name: classis-db, key: password}

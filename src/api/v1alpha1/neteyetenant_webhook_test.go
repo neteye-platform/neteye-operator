@@ -253,6 +253,71 @@ func TestNetEyeTenantSpecDefaults(t *testing.T) {
 	}
 }
 
+// The rules that tie the Classis Server to the database of the tenant live in
+// the webhook: OLM refuses a CRD upgrade that adds them to spec as CEL. On a
+// database of type External, spec.classisServer is required with the
+// credentials of the server; on a database of type Internal, which the
+// operator does not run yet, spec.classisServer is refused.
+func TestNetEyeTenantValidatorChecksTheDatabaseOfTheClassisServer(t *testing.T) {
+	secret := &NetEyeSecretKeySelector{Name: "classis-db", Key: "password"}
+	credentials := &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}
+	external := externalTestDatabase()
+	cases := []struct {
+		name     string
+		database *TenantDatabaseSpec
+		server   *NetEyeClassisServerSpec
+		want     []string
+	}{
+		{name: "database unset, no server", database: nil},
+		{name: "internal, no server", database: &TenantDatabaseSpec{Type: TenantDatabaseInternal}},
+		{name: "database unset, with a server", server: &NetEyeClassisServerSpec{LogLevel: "debug"}, want: []string{"spec.classisServer", "must not be set when spec.database.type is Internal"}},
+		{name: "internal, with credentials", database: &TenantDatabaseSpec{Type: TenantDatabaseInternal}, server: &NetEyeClassisServerSpec{DBConnection: credentials}, want: []string{"spec.classisServer", "must not be set"}},
+		{name: "external, no server", database: external, want: []string{"spec.classisServer: Required value", "dbConnection.usernameSecret"}},
+		{name: "external without credentials", database: external, server: &NetEyeClassisServerSpec{}, want: []string{"usernameSecret", "passwordSecret"}},
+		{name: "external without a password", database: external, server: &NetEyeClassisServerSpec{DBConnection: &ClassisServerDBConnectionSpec{UsernameSecret: secret}}, want: []string{"passwordSecret"}},
+		{name: "external with credentials", database: external, server: &NetEyeClassisServerSpec{DBConnection: credentials}},
+		{name: "external with its database name", database: external, server: &NetEyeClassisServerSpec{DBConnection: &ClassisServerDBConnectionSpec{DBName: "classis_lab", UsernameSecret: secret, PasswordSecret: secret}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+			tenant.Spec.Database = tc.database
+			tenant.Spec.ClassisServer = tc.server
+			_, created := tenantValidator(t).ValidateCreate(context.Background(), tenant)
+			_, updated := tenantValidator(t).ValidateUpdate(context.Background(), tenant.DeepCopy(), tenant)
+			for verb, err := range map[string]error{"create": created, "update": updated} {
+				if len(tc.want) == 0 && err != nil {
+					t.Errorf("%s: valid tenant rejected: %v", verb, err)
+				}
+				for _, want := range tc.want {
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("%s: error = %v, want %q", verb, err, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A tenant that is being deleted is accepted whatever its spec, so that its
+// finalizer can be removed.
+func TestNetEyeTenantValidatorAcceptsAnInvalidTenantBeingDeleted(t *testing.T) {
+	tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+	tenant.Spec.ClassisServer = &NetEyeClassisServerSpec{}
+	now := metav1.Now()
+	tenant.DeletionTimestamp = &now
+	if _, err := tenantValidator(t).ValidateUpdate(context.Background(), tenant.DeepCopy(), tenant); err != nil {
+		t.Fatalf("tenant being deleted rejected: %v", err)
+	}
+}
+
+// testClassisServer is a Classis Server with the credentials that a database
+// of type External needs.
+func testClassisServer() *NetEyeClassisServerSpec {
+	secret := &NetEyeSecretKeySelector{Name: "classis-db", Key: "password"}
+	return &NetEyeClassisServerSpec{DBConnection: &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}}
+}
+
 func externalTestDatabase() *TenantDatabaseSpec {
 	return &TenantDatabaseSpec{Type: TenantDatabaseExternal, External: &TenantExternalDatabaseSpec{Host: "pg.example.com", CASecret: NetEyeSecretKeySelector{Name: "pg-ca", Key: "ca.crt"}}}
 }
@@ -293,6 +358,9 @@ func TestNetEyeTenantValidatorChecksTheMemberOfTheDatabase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
 			tenant.Spec.Database = tc.database
+			if tenant.Spec.EffectiveDatabaseType() == TenantDatabaseExternal {
+				tenant.Spec.ClassisServer = testClassisServer()
+			}
 			_, created := tenantValidator(t).ValidateCreate(context.Background(), tenant)
 			_, updated := tenantValidator(t).ValidateUpdate(context.Background(), tenant.DeepCopy(), tenant)
 			for verb, err := range map[string]error{"create": created, "update": updated} {
@@ -319,6 +387,7 @@ func TestNetEyeTenantValidatorKeepsTheDatabaseOfTheTenant(t *testing.T) {
 	untyped.Spec.Database = &TenantDatabaseSpec{}
 	withDatabase := bare.DeepCopy()
 	withDatabase.Spec.Database = externalTestDatabase()
+	withDatabase.Spec.ClassisServer = testClassisServer()
 	moved := withDatabase.DeepCopy()
 	moved.Spec.Database.External.Host = "pg2.example.com"
 	moved.Spec.Database.External.Port = 6432
@@ -356,6 +425,68 @@ func TestNetEyeTenantValidatorKeepsTheDatabaseOfTheTenant(t *testing.T) {
 	}
 }
 
+// The base path cannot change or be removed, the default /classis included,
+// because the hosts that enrolled keep their base URL. An empty value is the
+// default, so writing or leaving out the default changes nothing.
+func TestNetEyeTenantValidatorKeepsTheBasePathOfTheClassisServer(t *testing.T) {
+	tenantWith := func(server *NetEyeClassisServerSpec) *NetEyeTenant {
+		tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+		tenant.Spec.Database = externalTestDatabase()
+		if server != nil {
+			secret := &NetEyeSecretKeySelector{Name: "classis-db", Key: "password"}
+			server.DBConnection = &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}
+		}
+		tenant.Spec.ClassisServer = server
+		return tenant
+	}
+	v := tenantValidator(t)
+	empty := func() *NetEyeTenant { return tenantWith(&NetEyeClassisServerSpec{}) }
+	path := func(basePath string) *NetEyeTenant { return tenantWith(&NetEyeClassisServerSpec{BasePath: basePath}) }
+	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
+		"writing the default":     {empty(), path("/classis")},
+		"leaving out the default": {path("/classis"), empty()},
+		"keeping the default":     {empty(), empty()},
+		"keeping another path":    {path("/fleet"), path("/fleet")},
+		// A value that the rule now refuses was never served, so it can be fixed.
+		"fixing a refused value": {path("/classis/.."), path("/fleet")},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
+		"moving from the default":     {empty(), path("/fleet")},
+		"changing it":                 {path("/fleet"), path("/agents")},
+		"going back to the default":   {path("/fleet"), empty()},
+		"removing the Classis Server": {path("/fleet"), tenantWith(nil)},
+	} {
+		_, err := v.ValidateUpdate(context.Background(), update.old, update.new)
+		if err == nil || !strings.Contains(err.Error(), "spec.classisServer.basePath") {
+			t.Errorf("%s: error = %v, want one naming spec.classisServer.basePath", name, err)
+		}
+	}
+}
+
+// The webhook refuses a basePath the Classis Server would refuse at startup,
+// and names the field.
+func TestNetEyeTenantValidatorChecksTheBasePathOfTheClassisServer(t *testing.T) {
+	for _, ok := range []string{"", "/classis", "/fleet/classis", "/a-b_c.d~e", "/.well-known", "/...", "/classis/..x"} {
+		if reason := ValidateClassisServerBasePath(ok); reason != "" {
+			t.Errorf("%q should be valid: %s", ok, reason)
+		}
+	}
+	// The Gateway API refuses a `.` or `..` segment in the path of a route.
+	for _, bad := range []string{"classis", "/", "/classis/", "//classis", "/classis//agents", "/classis?x=1", "/classis#top", "/with space", "/{id}", "/*", "/.", "/..", "/classis/.", "/classis/..", "/a/./b", "/a/../b"} {
+		tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+		tenant.Spec.Database = externalTestDatabase()
+		tenant.Spec.ClassisServer = &NetEyeClassisServerSpec{BasePath: bad}
+		_, err := tenantValidator(t).ValidateCreate(context.Background(), tenant)
+		if err == nil || !strings.Contains(err.Error(), "spec.classisServer.basePath") {
+			t.Errorf("%q: error = %v, want one naming spec.classisServer.basePath", bad, err)
+		}
+	}
+}
+
 func TestNetEyeTenantValidatorChecksTheDatabaseOfTheVulnerabilityManagement(t *testing.T) {
 	secret := &NetEyeSecretKeySelector{Name: "vm-db", Key: "value"}
 	external := &TenantDatabaseSpec{Type: TenantDatabaseExternal, External: &TenantExternalDatabaseSpec{Host: "db.example.com", CASecret: NetEyeSecretKeySelector{Name: "db-ca", Key: "ca.crt"}}}
@@ -379,6 +510,9 @@ func TestNetEyeTenantValidatorChecksTheDatabaseOfTheVulnerabilityManagement(t *t
 		t.Run(test.name, func(t *testing.T) {
 			tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
 			tenant.Spec.Database = test.database
+			if tenant.Spec.EffectiveDatabaseType() == TenantDatabaseExternal {
+				tenant.Spec.ClassisServer = testClassisServer()
+			}
 			tenant.Spec.VulnerabilityManagement = &NetEyeVulnerabilityManagementSpec{Enabled: test.enabled, DBConnection: test.connection}
 			_, err := tenantValidator(t).ValidateCreate(context.Background(), tenant)
 			if len(test.want) == 0 {
