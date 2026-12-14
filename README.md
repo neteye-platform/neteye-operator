@@ -254,6 +254,15 @@ spec:
         key: password
 ```
 
+The Agent plane of the server is on `classis.tenant-<tenant>.neteyelocal`, on
+the listener `classis` of the Gateway of the tenant. The route
+`classis-server` sends every request under `spec.classisServer.basePath` (all
+requests when it is empty) to the Service `classis-server` on port 4320,
+without rewriting the path. The proxy of the PCS nodes sends the base path,
+such as `/classis`, to this hostname. With `spec.gateway.managed: false`, in
+the `NetEye` resource or in the tenant, the operator creates no route: route
+the hostname to the Service yourself.
+
 ### Procedure gates
 
 Parts of NetEye still run on the legacy infrastructure and are installed and
