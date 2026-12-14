@@ -381,15 +381,6 @@ func podSelector(labels map[string]string) map[string]any {
 	return map[string]any{"matchLabels": match}
 }
 
-func namespaceNamed(name string) map[string]any {
-	return map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": name}}
-}
-
-var dnsEgress = map[string]any{
-	"to":    []any{map[string]any{"namespaceSelector": namespaceNamed("kube-system"), "podSelector": podSelector(map[string]string{"k8s-app": "kube-dns"})}},
-	"ports": append(resources.NetworkPolicyPorts("UDP", 53), resources.NetworkPolicyPorts("TCP", 53)...),
-}
-
 // anyPeerPorts is a rule that names no peer: the ports are open to any source
 // or destination. A native policy cannot name the Kubernetes API, the nodes or
 // a service outside the cluster, so these rules are widened to the ports, as in
@@ -421,7 +412,10 @@ func anyPeerPorts(ports []any) map[string]any {
 // 4321 from the node, and Cilium admits the traffic of the local node to its
 // pods whatever the policies say, so the probes pass with the plane closed.
 // The egress to the database is open to any destination on its port, because
-// a native policy cannot name a service outside the cluster.
+// a native policy cannot name a service outside the cluster. DNS is open to any
+// destination on 53 and 5353, as for the other components: the namespace, the
+// labels and the port of the resolver differ between distributions, and the
+// server resolves the host of the database before it connects.
 func classisServerNetworkPolicySpec(tenant *neteye.NetEyeTenant) map[string]any {
 	network := tenant.Spec.ClassisServer.Network
 	ingress := []any{anyPeerPorts(resources.NetworkPolicyPorts("TCP", classisServerAgentPort))}
@@ -429,7 +423,7 @@ func classisServerNetworkPolicySpec(tenant *neteye.NetEyeTenant) map[string]any 
 		ingress = append(ingress, map[string]any{"from": cidrPeers(network.AdminIngressCIDRs), "ports": resources.NetworkPolicyPorts("TCP", classisServerAdminPort)})
 	}
 	database := tenantDatabaseEndpointOf(tenant)
-	egress := []any{dnsEgress, anyPeerPorts(resources.NetworkPolicyPorts("TCP", int64(database.Port)))}
+	egress := []any{resources.DNSEgressRule(), anyPeerPorts(resources.NetworkPolicyPorts("TCP", int64(database.Port)))}
 	return map[string]any{
 		"podSelector": podSelector(classisServerSelector()),
 		"policyTypes": []any{"Ingress", "Egress"},
@@ -463,10 +457,12 @@ func classisServerRuns(tenant *neteye.NetEyeTenant) bool {
 	return tenant.Spec.EffectiveDatabaseType() == neteye.TenantDatabaseExternal
 }
 
-// reconcileClassisServer applies the configuration, the Service, the network
-// policy, the Deployment and the route of the server, then reports the state of
+// reconcileClassisServer applies the route, the configuration, the Service, the
+// network policy and the Deployment of the server, then reports the state of
 // the Deployment and of the route. On a database of type Internal it applies
-// nothing.
+// nothing. A route that fails does not stop the workload, so that a running
+// server still gets a new list of revoked Package Signers: the pass applies the
+// workload, then reports the route error.
 func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, tenant *neteye.NetEyeTenant) (componentResult, error) {
 	if !classisServerRuns(tenant) {
 		return readyResult(classisServerComponentID, classisServerDatabaseNotDeployedReason, "The Classis Server runs only on a database of type External: the operator does not deploy the database of type Internal yet")
@@ -479,10 +475,29 @@ func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, ten
 	// The route comes before the prerequisites of the workload, so that a pass
 	// that waits for them still removes the route from a Gateway that the
 	// operator no longer manages, and moves it to a renamed Gateway.
-	route, reason, err := r.ensureClassisServerRoute(ctx, tenant, owner)
+	route, routeReason, routeErr := r.ensureClassisServerRoute(ctx, tenant, owner)
+	workload, err := r.reconcileClassisServerWorkload(ctx, tenant, owner)
 	if err != nil {
-		return degradedResult(classisServerComponentID, reason, err.Error(), r.failureRequeue(), err)
+		return workload, err
 	}
+	if routeErr != nil {
+		// The route error replaces the state of the workload, and joins its
+		// failure when both fail, so that the status names both.
+		if workload.State == componentStateDegraded {
+			return degradedResult(classisServerComponentID, workload.Reason, workload.Message+"; "+routeErr.Error(), r.failureRequeue(), fmt.Errorf("%w; %w", workload.Err, routeErr))
+		}
+		return degradedResult(classisServerComponentID, routeReason, routeErr.Error(), r.failureRequeue(), routeErr)
+	}
+	if workload.State != componentStateReady {
+		return workload, nil
+	}
+	return r.classisServerRouteResult(ctx, tenant, route)
+}
+
+// reconcileClassisServerWorkload applies the configuration, the Service, the
+// network policy and the Deployment of the server. It is ready once the
+// Deployment is ready.
+func (r *NetEyeTenantReconciler) reconcileClassisServerWorkload(ctx context.Context, tenant *neteye.NetEyeTenant, owner metav1.OwnerReference) (componentResult, error) {
 	images, err := tenantImages(tenant)
 	if err != nil {
 		return degradedResult(classisServerComponentID, "ImagesUnresolved", err.Error(), r.failureRequeue(), err)
@@ -528,7 +543,7 @@ func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, ten
 	if !ready {
 		return progressingResult(classisServerComponentID, "WaitingForDeployment", message, r.progressingRequeue())
 	}
-	return r.classisServerRouteResult(ctx, tenant, route)
+	return readyResult(classisServerComponentID, "DeploymentReady", "The Deployment of the Classis Server is ready")
 }
 
 // classisServerRoute is where the route of the Agent plane stands after a pass.

@@ -763,8 +763,10 @@ func TestClassisServerNetworkPoliciesAreWidenedWherePeersCannotBeNamed(t *testin
 	external := classisServerTenant()
 	external.Spec.Database.External.Port = 5433
 	server := classisServerNetworkPolicySpec(external)
-	if got := peerless(server["egress"].([]any), "to"); !reflect.DeepEqual(got, []any{resources.NetworkPolicyPorts("TCP", 5433)}) {
-		t.Errorf("egress to any destination = %v, want 5433 alone", got)
+	// DNS is open to any destination on 53 and 5353, as for the other
+	// components, so that the resolver of every distribution answers.
+	if got, want := peerless(server["egress"].([]any), "to"), []any{resources.DNSEgressRule()["ports"], resources.NetworkPolicyPorts("TCP", 5433)}; !reflect.DeepEqual(got, want) {
+		t.Errorf("egress to any destination = %v, want DNS on 53 and 5353, and 5433", got)
 	}
 	// 4320 is open to any source, and 4321 only to adminIngressCIDRs.
 	ingress := server["ingress"].([]any)
@@ -997,6 +999,37 @@ func TestClassisServerHasNoRouteWhenTheGatewayOfTheTenantIsManagedOutsideTheOper
 				t.Errorf("server = %#v, want ready, telling the administrator to route the Agent plane", result)
 			}
 		})
+	}
+}
+
+// A route that the operator cannot apply, such as an HTTPRoute classis-server
+// that someone else created, does not stop the workload: the running server
+// still gets the Package Signers that the NetEye resource revokes, and the
+// component reports the route error.
+func TestClassisServerAppliesTheRevokedSignersWhenItsRouteFails(t *testing.T) {
+	ctx := context.Background()
+	netEye := rdpNetEye()
+	netEye.Spec.ClassisServer = &neteye.NetEyeClassisServersSpec{RevokedPackageSigners: []string{signerFingerprint("a")}}
+	foreign := newUnstructured(httpRouteGVK, testTenant, classisServerName)
+	if err := unstructured.SetNestedField(foreign.Object, map[string]any{"rules": []any{}}, "spec"); err != nil {
+		t.Fatal(err)
+	}
+	objects := append(readyRDPCA(testTenant), plainNamespace(testTenant), classisServerTenant(), netEye, foreign)
+	r, c := newTenantReconcilerWithRDP(t, append(objects, externalSecrets()...)...)
+	reconcileTenantRequestAllowingError(t, r)
+
+	configMap := &corev1.ConfigMap{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: testTenant, Name: classisServerName}, configMap); err != nil {
+		t.Fatalf("ConfigMap: %v", err)
+	}
+	if want := "revoked_signers = [\"" + signerFingerprint("a") + "\"]"; !strings.Contains(configMap.Data[classisServerConfigFile], want) {
+		t.Errorf("the configuration lacks %q although only the route fails:\n%s", want, configMap.Data[classisServerConfigFile])
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: testTenant, Name: classisServerName}, &appsv1.Deployment{}); err != nil {
+		t.Errorf("Deployment: %v, want it applied although only the route fails", err)
+	}
+	if state, message := tenantComponentState(t, c, classisServerComponentID); state != "failed" || !strings.Contains(message, "HTTPRoute") {
+		t.Errorf("server is %q: %q, want failed with the route error", state, message)
 	}
 }
 
