@@ -38,12 +38,13 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
-      "description": "The Classis Server and the image of its Packages come from the same Classis release and must be updated together: the operator tests that both images name the same tag. This rule comes after the per-image one, which would give each image a pull request of its own",
+      "description": "The Classis Server and the image of its Packages come from the same Classis release and must be updated together: the operator tests that both images name the same tag. This rule comes after the per-image one, which would give each image a pull request of its own. Both are our own images, so the update waits no release age",
       "matchDatasources": ["docker"],
       "matchManagers": ["custom.regex"],
       "matchPackageNames": ["ghcr.io/neteye-platform/classis-server", "ghcr.io/neteye-platform/classis-packages"],
       "groupName": "operand images Classis",
-      "groupSlug": "operand-image-classis"
+      "groupSlug": "operand-image-classis",
+      "minimumReleaseAge": null
     },
     {
       "description": "The Keycloak Operator must run the Keycloak release of the neteye-keycloak image, so its bump waits for that image. The release age leaves time for the OperatorHub catalog to publish the bundle, which the ClusterExtension resolves the pinned version from",
