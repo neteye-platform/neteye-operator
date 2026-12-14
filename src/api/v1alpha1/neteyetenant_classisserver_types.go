@@ -7,6 +7,10 @@ const (
 	// DefaultClassisServerDBName is the database of the Classis Server on the
 	// PostgreSQL of the tenant.
 	DefaultClassisServerDBName = "classis"
+	// DefaultClassisServerBasePath is the path under which the proxy of the PCS
+	// nodes publishes the Agent plane of the Classis Server, as it publishes
+	// Keycloak under /auth.
+	DefaultClassisServerBasePath = "/classis"
 )
 
 // NetEyeClassisServerSpec holds the settings of the Classis Server of a
@@ -36,11 +40,14 @@ type NetEyeClassisServerSpec struct {
 	// BasePath is the path under which the proxy in front of the server
 	// publishes its Agent plane, such as /classis. The operator renders it as
 	// base_path in the configuration of the server, and the Gateway route of the
-	// tenant matches the same value, so that the two cannot disagree. Empty
-	// serves the Agent plane at the root. It is empty, or starts with a slash,
-	// has no empty segment and no trailing slash, and its segments hold only
-	// letters, digits, `-`, `.`, `_` and `~`. Once set, it cannot change or be
-	// removed, because the hosts that enrolled keep the base URL they were given.
+	// tenant matches the same value, so that the two cannot disagree. The proxy
+	// forwards the path as it is, so the server always has one: the default is
+	// /classis. It starts with a slash, has no empty segment, no `.` or `..`
+	// segment and no trailing slash, and its segments hold only letters, digits,
+	// `-`, `.`, `_` and `~`. It cannot change or be removed, the default
+	// included, because the hosts that enrolled keep the base URL they were
+	// given.
+	// +kubebuilder:default="/classis"
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:MaxLength=253
 	BasePath string `json:"basePath,omitempty"`
@@ -93,6 +100,14 @@ type ClassisServerNetworkSpec struct {
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:MaxItems=32
 	AdminIngressCIDRs []string `json:"adminIngressCIDRs,omitempty"`
+}
+
+// EffectiveBasePath returns the path of the Agent plane of the Classis Server.
+func (s *NetEyeClassisServerSpec) EffectiveBasePath() string {
+	if s == nil || s.BasePath == "" {
+		return DefaultClassisServerBasePath
+	}
+	return s.BasePath
 }
 
 // EffectiveDBName returns the database of the Classis Server.

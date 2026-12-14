@@ -300,7 +300,10 @@ func tenantLifecycleNodes(tenant *neteye.NetEyeTenant) []lifecycleNode {
 // tenantServices tells, for each service that can have a listener on the
 // Gateway of the tenant, whether the tenant enables it.
 func tenantServices(tenant *neteye.NetEyeTenant) map[string]bool {
-	return map[string]bool{alyvix.ServiceName: tenant.Spec.AlyvixEnabled()}
+	return map[string]bool{
+		alyvix.ServiceName:          tenant.Spec.AlyvixEnabled(),
+		classisServerGatewayService: classisServerRuns(tenant),
+	}
 }
 
 // tenantGatewayManaged reports whether the operator manages the Gateway of the

@@ -7,20 +7,24 @@ import (
 	"context"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/BurntSushi/toml"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	neteye "github.com/neteye-platform/neteye-operator/api/v1alpha1"
 	"github.com/neteye-platform/neteye-operator/internal/resources"
+	"github.com/neteye-platform/neteye-operator/internal/tenantgateway"
 )
 
 // netEyeResource is the NetEye resource of the cluster, whose spec lists the
@@ -197,21 +201,21 @@ func TestClassisServerConfigUsesTheDatabaseOfTheTenant(t *testing.T) {
 	}
 }
 
-// base_path is written when the spec sets it and omitted when it is empty, so
-// that a tenant without it keeps the file it had; changing it changes the file,
-// and with it the configuration version that rolls the Deployment.
-func TestClassisServerConfigRendersTheBasePathOnlyWhenSet(t *testing.T) {
+// base_path is always written, /classis when the spec leaves it empty, because
+// the proxy forwards the path as it is; another path changes the file, and with
+// it the configuration version that rolls the Deployment.
+func TestClassisServerConfigRendersTheBasePathWithItsDefault(t *testing.T) {
 	tenant := classisServerTenant()
-	without := mustClassisServerConfig(t, tenant)
-	if strings.Contains(without, "base_path") {
-		t.Errorf("config names base_path while the spec leaves it empty:\n%s", without)
+	byDefault := mustClassisServerConfig(t, tenant)
+	if !strings.Contains(byDefault, `base_path = "/classis"`) {
+		t.Errorf("config lacks the default base_path:\n%s", byDefault)
 	}
-	tenant.Spec.ClassisServer.BasePath = "/classis"
-	with := mustClassisServerConfig(t, tenant)
-	if !strings.Contains(with, `base_path = "/classis"`) {
-		t.Errorf("config lacks base_path:\n%s", with)
+	tenant.Spec.ClassisServer.BasePath = "/fleet"
+	other := mustClassisServerConfig(t, tenant)
+	if !strings.Contains(other, `base_path = "/fleet"`) {
+		t.Errorf("config lacks base_path:\n%s", other)
 	}
-	if with == without {
+	if other == byDefault {
 		t.Error("a change of the base path leaves the configuration, and its version, unchanged")
 	}
 }
@@ -590,6 +594,10 @@ func TestClassisServerNodeDependsOnTheDatabaseType(t *testing.T) {
 		if len(nodes) != 1 || nodes[0].ID != classisServerComponentID || !reflect.DeepEqual(nodes[0].Dependencies, tc.want) {
 			t.Errorf("%s: server nodes = %+v, want one node depending on %v", name, nodes, tc.want)
 		}
+		// The route of the server moves in the pass that renames the Gateway.
+		if len(nodes) == 1 && !reflect.DeepEqual(nodes[0].After, []componentID{tenantGatewayComponentID}) {
+			t.Errorf("%s: server runs after %v, want after the Gateway of the tenant", name, nodes[0].After)
+		}
 		if _, ok := operations[classisServerComponentID]; !ok {
 			t.Errorf("%s: no operation for the server", name)
 		}
@@ -766,3 +774,301 @@ func tenantComponentState(t *testing.T, c client.Client, id componentID) (state,
 // tenantComponentEntry finds where each component starts in the status
 // message of the tenant: at the beginning or after "; ", its ID and ": ".
 var tenantComponentEntry = regexp.MustCompile(`(?:^|; )([a-z0-9-]+): `)
+
+// classisServerHostnameOfTestTenant is the hostname of the Agent plane of the
+// test tenant on the Gateway of the tenant.
+const classisServerHostnameOfTestTenant = "classis.tenant-2bh46bfv.neteyelocal"
+
+// classisServerGatewayObjects are the tenant and what its Classis Server and its
+// Gateway need: the Secrets of the server, the NetEye resource that manages the
+// Gateways, the CA of the tenant and the address of the shared Gateway.
+func classisServerGatewayObjects(tenant *neteye.NetEyeTenant) []client.Object {
+	objects := append(readyRDPCA(testTenant), plainNamespace(testTenant), tenant, rdpNetEye())
+	return append(objects, externalSecrets()...)
+}
+
+// classisServerResult runs the server component of the test tenant once more,
+// as a reconciliation does, and returns its result.
+func classisServerResult(t *testing.T, r *NetEyeTenantReconciler, c client.Client) componentResult {
+	t.Helper()
+	result, err := r.reconcileClassisServer(context.Background(), getTenant(t, c, testTenant, testTenant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// markClassisServerDeploymentReady writes the status of the Deployment of the
+// server, with all its replicas ready and updated.
+func markClassisServerDeploymentReady(t *testing.T, c client.Client) {
+	t.Helper()
+	deployment := &appsv1.Deployment{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: classisServerName}, deployment); err != nil {
+		t.Fatalf("Deployment: %v", err)
+	}
+	replicas := ptr.Deref(deployment.Spec.Replicas, 1)
+	deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: deployment.Generation, Replicas: replicas, ReadyReplicas: replicas, UpdatedReplicas: replicas}
+	if err := c.Status().Update(context.Background(), deployment); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// programClassisServerListener writes the status of the Gateway of the tenant,
+// with the listener of the Agent plane programmed.
+func programClassisServerListener(t *testing.T, c client.Client) {
+	t.Helper()
+	gateway := requireExists(context.Background(), t, c, gatewayGVK, testTenant, tenantgateway.GatewayName)
+	gateway.Object["status"] = map[string]any{"listeners": []any{
+		map[string]any{"name": "classis", "conditions": []any{map[string]any{"type": "Programmed", "status": "True"}}},
+	}}
+	if err := c.Update(context.Background(), gateway); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// acceptClassisServerRoute writes the status of the route of the Agent plane, as
+// the Gateway of the tenant does when it accepts the route on its listener.
+func acceptClassisServerRoute(t *testing.T, c client.Client) {
+	t.Helper()
+	route := requireExists(context.Background(), t, c, httpRouteGVK, testTenant, classisServerName)
+	route.Object["status"] = map[string]any{"parents": []any{map[string]any{
+		"parentRef":  map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "namespace": testTenant, "name": tenantgateway.GatewayName, "sectionName": "classis"},
+		"conditions": []any{map[string]any{"type": "Accepted", "status": "True"}, map[string]any{"type": "ResolvedRefs", "status": "True"}},
+	}}}
+	if err := c.Update(context.Background(), route); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The Gateway of the tenant has the listener of the Agent plane while the server
+// runs, that is on a database of type External.
+func TestClassisServerHasAListenerOnTheGatewayOfTheTenant(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tenant *neteye.NetEyeTenant
+		want   bool
+	}{
+		"External": {classisServerTenant(), true},
+		"Internal": {tenantResource(), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(tc.tenant)...)
+			reconcileTenant(t, r)
+
+			gateway := requireExists(context.Background(), t, c, gatewayGVK, testTenant, tenantgateway.GatewayName)
+			listeners, _, _ := unstructured.NestedSlice(gateway.Object, "spec", "listeners")
+			var listener map[string]any
+			for _, raw := range listeners {
+				if candidate := raw.(map[string]any); candidate["name"] == "classis" {
+					listener = candidate
+				}
+			}
+			if got := listener != nil; got != tc.want {
+				t.Fatalf("listener classis present = %t, want %t; listeners = %v", got, tc.want, listeners)
+			}
+			if tc.want && listener["hostname"] != classisServerHostnameOfTestTenant {
+				t.Errorf("listener hostname = %v, want %s", listener["hostname"], classisServerHostnameOfTestTenant)
+			}
+		})
+	}
+}
+
+// The route sends every request under the base path, /classis by default,
+// without rewriting it, to the Agent plane.
+func TestClassisServerRoutesItsBasePathToTheAgentPlane(t *testing.T) {
+	for basePath, wantPath := range map[string]string{"": "/classis", "/fleet": "/fleet"} {
+		t.Run("basePath="+basePath, func(t *testing.T) {
+			tenant := classisServerTenant()
+			tenant.Spec.ClassisServer.BasePath = basePath
+			r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(tenant)...)
+			reconcileTenant(t, r)
+
+			route := requireExists(context.Background(), t, c, httpRouteGVK, testTenant, "classis-server")
+			spec, _, _ := unstructured.NestedMap(route.Object, "spec")
+			wantParents := []any{map[string]any{"group": "gateway.networking.k8s.io", "kind": "Gateway", "namespace": testTenant, "name": tenantgateway.GatewayName, "sectionName": "classis"}}
+			if !reflect.DeepEqual(spec["parentRefs"], wantParents) {
+				t.Errorf("parentRefs = %v, want the listener classis of the Gateway of the tenant", spec["parentRefs"])
+			}
+			if !reflect.DeepEqual(spec["hostnames"], []any{classisServerHostnameOfTestTenant}) {
+				t.Errorf("hostnames = %v, want %s", spec["hostnames"], classisServerHostnameOfTestTenant)
+			}
+			wantRules := []any{map[string]any{
+				"matches":     []any{map[string]any{"path": map[string]any{"type": "PathPrefix", "value": wantPath}}},
+				"backendRefs": []any{map[string]any{"group": "", "kind": "Service", "name": "classis-server", "port": int64(4320), "weight": int64(1)}},
+			}}
+			if !reflect.DeepEqual(spec["rules"], wantRules) {
+				t.Errorf("rules = %v, want %v", spec["rules"], wantRules)
+			}
+			if owners := route.GetOwnerReferences(); len(owners) != 1 || owners[0].Kind != "NetEyeTenant" {
+				t.Errorf("route owners = %v, want the tenant", owners)
+			}
+		})
+	}
+}
+
+// While the operator does not manage the Gateway of the tenant, because the
+// NetEye resource or the tenant manages it outside the operator, the server has
+// no route and no listener, and it is ready: the administrator routes the Agent
+// plane.
+func TestClassisServerHasNoRouteWhenTheGatewayOfTheTenantIsManagedOutsideTheOperator(t *testing.T) {
+	for name, unmanage := range map[string]func(t *testing.T, c client.Client){
+		"NetEye": func(t *testing.T, c client.Client) {
+			ne := &neteye.NetEye{}
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: neteye.NetEyeNamespace, Name: "neteye"}, ne); err != nil {
+				t.Fatal(err)
+			}
+			ne.Spec.Gateway.Managed = ptr.To(false)
+			if err := c.Update(context.Background(), ne); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"tenant": func(t *testing.T, c client.Client) {
+			tenant := getTenant(t, c, testTenant, testTenant)
+			tenant.Spec.Gateway = &neteye.NetEyeTenantGatewaySpec{Managed: ptr.To(false)}
+			if err := c.Update(context.Background(), tenant); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(classisServerTenant())...)
+			reconcileTenant(t, r)
+			requireExists(context.Background(), t, c, httpRouteGVK, testTenant, classisServerName)
+			requireExists(context.Background(), t, c, certificateGVK, testTenant, tenantgateway.ListenerCertificateName("classis"))
+
+			unmanage(t, c)
+			reconcileTenant(t, r)
+
+			for _, object := range []*unstructured.Unstructured{
+				newUnstructured(httpRouteGVK, testTenant, classisServerName),
+				newUnstructured(certificateGVK, testTenant, tenantgateway.ListenerCertificateName("classis")),
+			} {
+				if err := c.Get(context.Background(), client.ObjectKeyFromObject(object), object); !apierrors.IsNotFound(err) {
+					t.Errorf("%s %s err = %v, want deleted with the Gateway of the tenant managed outside the operator", object.GetKind(), object.GetName(), err)
+				}
+			}
+			markClassisServerDeploymentReady(t, c)
+			if result := classisServerResult(t, r, c); result.State != componentStateReady || !strings.Contains(result.Message, "route "+classisServerHostnameOfTestTenant+" to the Service classis-server on port 4320 yourself") {
+				t.Errorf("server = %#v, want ready, telling the administrator to route the Agent plane", result)
+			}
+		})
+	}
+}
+
+// The route goes from a Gateway that the operator no longer manages also in a
+// pass that waits for a Secret of the server.
+func TestClassisServerRemovesItsRouteWhileItWaitsForASecret(t *testing.T) {
+	r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(classisServerTenant())...)
+	reconcileTenant(t, r)
+	requireExists(context.Background(), t, c, httpRouteGVK, testTenant, classisServerName)
+
+	if err := c.Delete(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: "db"}}); err != nil {
+		t.Fatal(err)
+	}
+	tenant := getTenant(t, c, testTenant, testTenant)
+	tenant.Spec.Gateway = &neteye.NetEyeTenantGatewaySpec{Managed: ptr.To(false)}
+	if err := c.Update(context.Background(), tenant); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+
+	route := newUnstructured(httpRouteGVK, testTenant, classisServerName)
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(route), route); !apierrors.IsNotFound(err) {
+		t.Errorf("route err = %v, want deleted while the server waits for its Secret", err)
+	}
+	if result := classisServerResult(t, r, c); result.State != componentStateProgressing || result.Reason != "WaitingForSecrets" {
+		t.Errorf("server = %#v, want progressing until the Secret exists", result)
+	}
+}
+
+// Without a NetEye resource the server runs, but its route waits: only the
+// NetEye resource tells whether the operator manages the Gateway of the tenant.
+func TestClassisServerRouteWaitsForTheNetEyeResource(t *testing.T) {
+	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenant()}, externalSecrets()...)
+	r, c := newTenantReconcilerWithRDP(t, objects...)
+	reconcileTenant(t, r)
+
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: classisServerName}, &appsv1.Deployment{}); err != nil {
+		t.Fatalf("Deployment: %v", err)
+	}
+	route := newUnstructured(httpRouteGVK, testTenant, classisServerName)
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(route), route); !apierrors.IsNotFound(err) {
+		t.Errorf("route err = %v, want none without a NetEye resource", err)
+	}
+	markClassisServerDeploymentReady(t, c)
+	if result := classisServerResult(t, r, c); result.State != componentStateProgressing || result.Reason != "WaitingForNetEye" {
+		t.Errorf("server = %#v, want progressing until the NetEye resource exists", result)
+	}
+}
+
+// A rename moves the route in the pass that creates the renamed Gateway and
+// deletes the earlier one, so the route does not stay on a deleted Gateway.
+func TestClassisServerMovesItsRouteToTheRenamedGatewayInThePassOfTheRename(t *testing.T) {
+	r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(classisServerTenant())...)
+	reconcileTenant(t, r)
+	requireExists(context.Background(), t, c, httpRouteGVK, testTenant, classisServerName)
+
+	tenant := getTenant(t, c, testTenant, testTenant)
+	tenant.Spec.Gateway = &neteye.NetEyeTenantGatewaySpec{Name: "renamed"}
+	if err := c.Update(context.Background(), tenant); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+
+	gateway := requireExists(context.Background(), t, c, gatewayGVK, testTenant, "renamed")
+	listeners, _, _ := unstructured.NestedSlice(gateway.Object, "spec", "listeners")
+	if !slices.ContainsFunc(listeners, func(raw any) bool { return raw.(map[string]any)["name"] == "classis" }) {
+		t.Errorf("listeners of the renamed Gateway = %v, want the listener classis", listeners)
+	}
+	route := requireExists(context.Background(), t, c, httpRouteGVK, testTenant, classisServerName)
+	if parents, _, _ := unstructured.NestedSlice(route.Object, "spec", "parentRefs"); len(parents) != 1 || parents[0].(map[string]any)["name"] != "renamed" || parents[0].(map[string]any)["sectionName"] != "classis" {
+		t.Errorf("route parents = %v, want the listener classis of the renamed Gateway", parents)
+	}
+}
+
+// The garbage collector removes the route with the tenant, but not the Secret
+// of the listener certificate, which cert-manager writes without an owner: the
+// namespace stays, so the deletion of the tenant removes it with the Gateway.
+func TestClassisServerListenerCertificateGoesWithTheTenant(t *testing.T) {
+	r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(classisServerTenant())...)
+	reconcileTenant(t, r)
+	requireExists(context.Background(), t, c, certificateGVK, testTenant, tenantgateway.ListenerCertificateName("classis"))
+	listenerSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: tenantgateway.ListenerSecretName("classis"), Annotations: map[string]string{"cert-manager.io/certificate-name": tenantgateway.ListenerCertificateName("classis")}}, Type: corev1.SecretTypeTLS}
+	if err := c.Create(context.Background(), listenerSecret); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Delete(context.Background(), getTenant(t, c, testTenant, testTenant)); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+
+	certificate := newUnstructured(certificateGVK, testTenant, tenantgateway.ListenerCertificateName("classis"))
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(certificate), certificate); !apierrors.IsNotFound(err) {
+		t.Errorf("listener Certificate err = %v, want deleted with the tenant", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(listenerSecret), &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Errorf("listener Secret err = %v, want deleted with the tenant", err)
+	}
+}
+
+// The server is ready only once the Gateway of the tenant serves its route: the
+// listener of the Agent plane is programmed and the route is accepted.
+func TestClassisServerIsReadyOnceTheGatewayOfTheTenantServesItsRoute(t *testing.T) {
+	tenant := classisServerTenant()
+	tenant.Spec.ClassisServer.BasePath = "/classis"
+	r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(tenant)...)
+	reconcileTenant(t, r)
+	markClassisServerDeploymentReady(t, c)
+
+	if result := classisServerResult(t, r, c); result.State != componentStateProgressing || result.Reason != "ListenerNotProgrammed" {
+		t.Fatalf("server = %#v, want progressing until the listener is programmed", result)
+	}
+	programClassisServerListener(t, c)
+	if result := classisServerResult(t, r, c); result.State != componentStateProgressing || result.Reason != "RouteNotReady" {
+		t.Fatalf("server = %#v, want progressing until the route is accepted", result)
+	}
+	acceptClassisServerRoute(t, c)
+	if result := classisServerResult(t, r, c); result.State != componentStateReady || result.Message != "The Classis Server is ready on https://"+classisServerHostnameOfTestTenant+"/classis" {
+		t.Errorf("server = %#v, want ready on its URL", result)
+	}
+}
