@@ -181,6 +181,23 @@ func TestTheGatewayOfATenantTakesItsOwnFields(t *testing.T) {
 	}
 }
 
+func TestNetEyeTenantSpecEffectiveDatabaseType(t *testing.T) {
+	var unset *NetEyeTenantSpec
+	for name, spec := range map[string]*NetEyeTenantSpec{
+		"nil spec":     unset,
+		"no database":  {},
+		"no type":      {Database: &TenantDatabaseSpec{}},
+		"internal set": {Database: &TenantDatabaseSpec{Type: TenantDatabaseInternal}},
+	} {
+		if got := spec.EffectiveDatabaseType(); got != TenantDatabaseInternal {
+			t.Errorf("%s: type = %q, want %q", name, got, TenantDatabaseInternal)
+		}
+	}
+	if got := (&NetEyeTenantSpec{Database: &TenantDatabaseSpec{Type: TenantDatabaseExternal}}).EffectiveDatabaseType(); got != TenantDatabaseExternal {
+		t.Errorf("external set: type = %q, want %q", got, TenantDatabaseExternal)
+	}
+}
+
 func TestTenantExternalDatabaseEffectivePort(t *testing.T) {
 	var unset *TenantExternalDatabaseSpec
 	if got := unset.EffectivePort(); got != DefaultTenantExternalDatabasePort {

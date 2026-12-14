@@ -4,7 +4,7 @@ metadata:
   annotations:
     alm-examples: '[{"apiVersion":"neteye.cloud/v1alpha1","kind":"NetEye","metadata":{"name":"neteye-sample"},"spec":{"version":"4.52","gateway":{"name":"neteye","className":"cilium"},"internalCertificateIssuerRef":"neteye-internal-issuer","identity":{"hostname":"keycloak.example.com","dbConnection":{"host":"mariadb.example.com","dbName":"keycloak","usernameSecret":{"name":"keycloak-db-secret","key":"username"},"passwordSecret":{"name":"keycloak-db-secret","key":"password"}}},"elasticStack":{"enabled":true,"elasticsearchEndpoints":["https://192.0.2.10:9200"],"telemetry":{"otelCollector":{},"edotGateway":{}}}}}]'
     capabilities: Basic Install
-  name: neteye-operator.v0.5.0
+  name: neteye-operator.v0.5.1
   namespace: placeholder
 spec:
   apiservicedefinitions: {}
@@ -474,7 +474,7 @@ spec:
                   value: ghcr.io/neteye-platform/classis-server:0.5.0@sha256:4c79d63fd28e4f19d35bd8d1f50f56e531858c4c2308e71fbb734f0d8e1dbd92
                 - name: RELATED_IMAGE_CLASSIS_PACKAGES_4_52
                   value: ghcr.io/neteye-platform/classis-packages:0.5.0@sha256:38f17de9ce1b801903d59009a58ed7a806915de4656252d4e5a183dcde8de307
-                image: ghcr.io/neteye-platform/neteye-operator:0.5.0
+                image: ghcr.io/neteye-platform/neteye-operator:0.5.1
                 imagePullPolicy: Always
                 name: manager
                 ports:
@@ -581,7 +581,7 @@ spec:
     name: neteye-classis-server-4-52
   - image: ghcr.io/neteye-platform/classis-packages:0.5.0@sha256:38f17de9ce1b801903d59009a58ed7a806915de4656252d4e5a183dcde8de307
     name: neteye-classis-packages-4-52
-  version: 0.5.0
+  version: 0.5.1
   webhookdefinitions:
   - admissionReviewVersions:
     - v1

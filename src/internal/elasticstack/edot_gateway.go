@@ -43,7 +43,7 @@ func NewEDOTGatewayComponent(c client.Client) *EDOTGatewayComponent {
 	return &EDOTGatewayComponent{client: c}
 }
 
-func (c *EDOTGatewayComponent) Ensure(ctx context.Context, namespace string, spec *neteye.NetEyeEDOTGatewaySpec, elasticsearchEndpoints []string, image string, identityTelemetryEnabled bool, owner metav1.OwnerReference) Outcome {
+func (c *EDOTGatewayComponent) Ensure(ctx context.Context, namespace string, spec *neteye.NetEyeEDOTGatewaySpec, elasticsearchEndpoints []string, image string, identityTelemetryEnabled bool, proxy resources.Proxy, owner metav1.OwnerReference) Outcome {
 	if spec == nil {
 		return degradedOutcome(ReasonInvalidConfiguration, "edot gateway configuration is required", nil)
 	}
@@ -78,7 +78,7 @@ func (c *EDOTGatewayComponent) Ensure(ctx context.Context, namespace string, spe
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
 	versions := edotGatewayInputVersions(configVersion, apiKeyVersion, rootCAVersion)
-	if err := resources.EnsureDeployment(ctx, c.client, edotGatewayDeployment(namespace, spec, image, string(encodedEndpoints), versions), owner); err != nil {
+	if err := resources.EnsureDeployment(ctx, c.client, proxy.ApplyToDeployment(edotGatewayDeployment(namespace, spec, image, string(encodedEndpoints), versions)), owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
 	if err := resources.EnsurePodDisruptionBudget(ctx, c.client, namespace, EDOTGatewayDeploymentName, map[string]string{"app": edotGatewayAppLabel}, owner); err != nil {
@@ -90,7 +90,7 @@ func (c *EDOTGatewayComponent) Ensure(ctx context.Context, namespace string, spe
 	if err := resources.EnsureService(ctx, c.client, telemetryService(namespace, EDOTGatewayServiceName, edotGatewayAppLabel), owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
-	if err := c.ensureEgressPolicy(ctx, namespace, targets, owner); err != nil {
+	if err := c.ensureEgressPolicy(ctx, namespace, targets, proxy, owner); err != nil {
 		return degradedOutcome(ReasonReconcileFailed, "", err)
 	}
 	return deploymentOutcome(ctx, c.client, namespace, EDOTGatewayDeploymentName, "EDOT Gateway is ready")
@@ -107,8 +107,8 @@ func (c *EDOTGatewayComponent) ensureIngressPolicy(ctx context.Context, namespac
 	return resources.EnsureNetworkPolicy(ctx, c.client, namespace, EDOTGatewayIngressPolicyName, edotGatewayIngressPolicy(identityTelemetryEnabled), owner)
 }
 
-func (c *EDOTGatewayComponent) ensureEgressPolicy(ctx context.Context, namespace string, targets []egressTarget, owner metav1.OwnerReference) error {
-	return resources.EnsureNetworkPolicy(ctx, c.client, namespace, EDOTGatewayEgressPolicyName, edotGatewayEgressPolicy(targets), owner)
+func (c *EDOTGatewayComponent) ensureEgressPolicy(ctx context.Context, namespace string, targets []egressTarget, proxy resources.Proxy, owner metav1.OwnerReference) error {
+	return resources.EnsureNetworkPolicy(ctx, c.client, namespace, EDOTGatewayEgressPolicyName, proxy.WithEgressRule(edotGatewayEgressPolicy(targets)), owner)
 }
 
 func edotGatewayDeployment(namespace string, spec *neteye.NetEyeEDOTGatewaySpec, image, elasticsearchEndpoints string, annotations map[string]string) *appsv1.Deployment {
