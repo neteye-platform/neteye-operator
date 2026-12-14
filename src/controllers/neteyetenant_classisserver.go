@@ -153,7 +153,7 @@ func classisServerFileOf(tenant *neteye.NetEyeTenant, revokedSigners []string) c
 	}
 	return classisServerFile{
 		Listen:   fmt.Sprintf("0.0.0.0:%d", classisServerAgentPort),
-		BasePath: spec.BasePath,
+		BasePath: spec.EffectiveBasePath(),
 		Log:      classisServerLog{Format: logFormat},
 		REST: classisServerREST{
 			Listen: fmt.Sprintf("0.0.0.0:%d", classisServerAdminPort),
@@ -380,10 +380,16 @@ func anyPeerPorts(ports []any) map[string]any {
 // sends the agents to. A native policy cannot select the proxy of the Gateway,
 // so the port is open to any source, as for Keycloak and Guacamole, and the
 // server admits an agent only by the bearer token it issued, on /v1/opamp and on
-// the package download alike. The server trusts X-Forwarded-For from any source,
-// so a peer that bypasses the Gateway can choose the address its admission
-// failures and its rate are counted under: it can evade the throttle, not
-// present itself as another host.
+// the package download alike.
+//
+// The server counts the admission failures and the rate of a peer under the
+// right-most X-Forwarded-For entry, which it trusts from any source. The PCS
+// proxy appends the address of the agent, then the Gateway appends the address
+// it saw, that of the PCS node: the server counts every agent behind one PCS
+// node as one peer, so a few agents with a bad token put all of them in
+// back-off. NEAG-55 makes the server count the entry of the first proxy. A peer
+// that bypasses the Gateway can choose the address it is counted under: it can
+// evade the throttle, not present itself as another host.
 //
 // The operator plane (4321) is open only to adminIngressCIDRs, and closed when
 // they are empty. The policy lists no rule for the kubelet: the kubelet probes
@@ -445,6 +451,13 @@ func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, ten
 		return degradedResult(classisServerComponentID, "InvalidSpec", err.Error(), r.failureRequeue(), err)
 	}
 	owner := resources.OwnerReference(neteye.GroupVersion.String(), "NetEyeTenant", tenant)
+	// The route comes before the prerequisites of the workload, so that a pass
+	// that waits for them still removes the route from a Gateway that the
+	// operator no longer manages, and moves it to a renamed Gateway.
+	route, reason, err := r.ensureClassisServerRoute(ctx, tenant, owner)
+	if err != nil {
+		return degradedResult(classisServerComponentID, reason, err.Error(), r.failureRequeue(), err)
+	}
 	images, err := tenantImages(tenant)
 	if err != nil {
 		return degradedResult(classisServerComponentID, "ImagesUnresolved", err.Error(), r.failureRequeue(), err)
@@ -483,10 +496,6 @@ func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, ten
 	}
 	if err := resources.EnsureDeployment(ctx, r.Client, classisServerDeployment(tenant, images.ClassisServerImage, configVersion, secretsVersions), owner); err != nil {
 		return degradedResult(classisServerComponentID, "DeploymentFailed", err.Error(), r.failureRequeue(), err)
-	}
-	route, reason, err := r.ensureClassisServerRoute(ctx, tenant, owner)
-	if err != nil {
-		return degradedResult(classisServerComponentID, reason, err.Error(), r.failureRequeue(), err)
 	}
 	ready, message, err := resources.IsDeploymentReady(ctx, r.Client, tenant.Namespace, classisServerName)
 	if err != nil {
@@ -554,12 +563,8 @@ func classisServerHostname(tenant *neteye.NetEyeTenant) string {
 // classisServerRouteRules send every request under the base path to the Agent
 // plane. The server knows the base path, so the route does not rewrite it.
 func classisServerRouteRules(tenant *neteye.NetEyeTenant) []any {
-	path := tenant.Spec.ClassisServer.BasePath
-	if path == "" {
-		path = "/"
-	}
 	return []any{map[string]any{
-		"matches":     []any{map[string]any{"path": map[string]any{"type": "PathPrefix", "value": path}}},
+		"matches":     []any{map[string]any{"path": map[string]any{"type": "PathPrefix", "value": tenant.Spec.ClassisServer.EffectiveBasePath()}}},
 		"backendRefs": []any{resources.HTTPRouteServiceBackend(classisServerName, classisServerAgentPort)},
 	}}
 }
@@ -591,7 +596,7 @@ func (r *NetEyeTenantReconciler) classisServerRouteResult(ctx context.Context, t
 	if !ready {
 		return progressingResult(classisServerComponentID, "RouteNotReady", message, r.progressingRequeue())
 	}
-	return readyResult(classisServerComponentID, "Available", fmt.Sprintf("The Classis Server is ready on https://%s%s", classisServerHostname(tenant), tenant.Spec.ClassisServer.BasePath))
+	return readyResult(classisServerComponentID, "Available", fmt.Sprintf("The Classis Server is ready on https://%s%s", classisServerHostname(tenant), tenant.Spec.ClassisServer.EffectiveBasePath()))
 }
 
 // classisServerSecretNames names every Secret the pod of the server mounts or

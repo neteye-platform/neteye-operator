@@ -244,6 +244,8 @@ spec:
         name: tenant-db-ca
         key: ca.crt
   classisServer:
+    # The default is /classis. It cannot change once the server runs.
+    basePath: /classis
     dbConnection:
       # The default is classis.
       dbName: classis
@@ -257,12 +259,35 @@ spec:
 
 The Agent plane of the server is on `classis.tenant-<tenant>.neteyelocal`, on
 the listener `classis` of the Gateway of the tenant. The route
-`classis-server` sends every request under `spec.classisServer.basePath` (all
-requests when it is empty) to the Service `classis-server` on port 4320,
-without rewriting the path. The proxy of the PCS nodes sends the base path,
-such as `/classis`, to this hostname. With `spec.gateway.managed: false`, in
-the `NetEye` resource or in the tenant, the operator creates no route: route
-the hostname to the Service yourself.
+`classis-server` sends every request under `spec.classisServer.basePath`
+(default `/classis`) to the Service `classis-server` on port 4320, without
+rewriting the path. With `spec.gateway.managed: false`, in the `NetEye`
+resource or in the tenant, the operator creates no route: route the hostname
+to the Service yourself.
+
+The proxy of the PCS nodes publishes the Agent plane on 443 under the base
+path and forwards it, with the path as it is, to the hostname:
+
+- The operator publishes no DNS record. The proxy resolves the hostname to the
+  address of the Gateway that the route `classis-server` attaches to: the
+  Gateway in its `spec.parentRefs`, and the address in `status.addresses` of
+  that Gateway. Resolve it again after a rename of the Gateway, which gets a
+  new address unless its annotations ask for one.
+
+  ```sh
+  gateway=$(kubectl -n <namespace> get httproute classis-server \
+    -o jsonpath='{.spec.parentRefs[0].name}')
+  kubectl -n <namespace> get gateway "$gateway" \
+    -o jsonpath='{.spec.listeners[?(@.name=="classis")].hostname} {.status.addresses[0].value}'
+  ```
+
+- The proxy trusts the root CA of `spec.internalCertificateIssuerRef` of the
+  `NetEye` resource, with a chain depth of 2, as for the other listeners of
+  the Gateway of the tenant.
+- The proxy appends the address of the agent to `X-Forwarded-For`, and the
+  Gateway appends the address of the PCS node after it. The server counts a
+  peer under the right-most entry, so it counts every agent behind one PCS
+  node as one peer, for its admission failures and its rate.
 
 ### Procedure gates
 

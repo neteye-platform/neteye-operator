@@ -150,7 +150,9 @@ func ValidateClassisServer(tenant *NetEyeTenant) field.ErrorList {
 // base_path, so that a value the server would refuse fails at admission and
 // not at its startup: empty, or a path that starts with a slash, has no empty
 // segment and no trailing slash, and whose segments hold only the unreserved
-// characters of RFC 3986. It returns the reason, or an empty string.
+// characters of RFC 3986. A segment is not `.` or `..` either: the Gateway API
+// refuses such a path in the route of the tenant, and clients remove these
+// segments from a URL. It returns the reason, or an empty string.
 func ValidateClassisServerBasePath(path string) string {
 	if path == "" {
 		return ""
@@ -161,7 +163,7 @@ func ValidateClassisServerBasePath(path string) string {
 	rest, found := strings.CutPrefix(path, "/")
 	if found {
 		for _, segment := range strings.Split(rest, "/") {
-			if segment == "" || strings.IndexFunc(segment, func(c rune) bool { return !unreserved(c) }) >= 0 {
+			if segment == "" || segment == "." || segment == ".." || strings.IndexFunc(segment, func(c rune) bool { return !unreserved(c) }) >= 0 {
 				return invalidClassisBasePath
 			}
 		}
@@ -170,22 +172,29 @@ func ValidateClassisServerBasePath(path string) string {
 	return invalidClassisBasePath
 }
 
-const invalidClassisBasePath = "must be empty, or start with `/`, have no empty segment and no trailing `/`, and hold only letters, digits, `-`, `.`, `_` and `~` in its segments"
+const invalidClassisBasePath = "must be empty, or start with `/`, have no empty segment, no `.` or `..` segment and no trailing `/`, and hold only letters, digits, `-`, `.`, `_` and `~` in its segments"
 
 // validateClassisServerBasePathImmutable refuses a change or the removal of
-// spec.classisServer.basePath once it is set: the hosts that enrolled keep the
-// base URL they were given, so a new value would cut them all off. Like the
+// the base path of a Classis Server, the default /classis included: the hosts
+// that enrolled keep the base URL they were given, so a new value would cut
+// them all off. An empty value and the default are the same path. Like the
 // rules of spec.database, it is not a CEL rule because OLM refuses a CRD
-// upgrade that changes one.
+// upgrade that changes one. A value that ValidateClassisServerBasePath now
+// refuses can change: no host enrolled under it, because the route of the
+// tenant cannot serve it, and otherwise the tenant could never be updated again.
 func validateClassisServerBasePathImmutable(oldObj, newObj *NetEyeTenant) field.ErrorList {
-	if oldObj.Spec.ClassisServer == nil || oldObj.Spec.ClassisServer.BasePath == "" {
+	if oldObj.Spec.ClassisServer == nil {
+		return nil
+	}
+	old := oldObj.Spec.ClassisServer.EffectiveBasePath()
+	if ValidateClassisServerBasePath(old) != "" {
 		return nil
 	}
 	var current string
 	if newObj.Spec.ClassisServer != nil {
-		current = newObj.Spec.ClassisServer.BasePath
+		current = newObj.Spec.ClassisServer.EffectiveBasePath()
 	}
-	return apivalidation.ValidateImmutableField(current, oldObj.Spec.ClassisServer.BasePath, field.NewPath("spec", "classisServer", "basePath"))
+	return apivalidation.ValidateImmutableField(current, old, field.NewPath("spec", "classisServer", "basePath"))
 }
 
 // validateDatabase enforces the rules of spec.database that span its fields:

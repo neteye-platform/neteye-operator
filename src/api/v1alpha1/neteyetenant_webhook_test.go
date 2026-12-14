@@ -425,8 +425,9 @@ func TestNetEyeTenantValidatorKeepsTheDatabaseOfTheTenant(t *testing.T) {
 	}
 }
 
-// Once set, the basePath cannot change or be removed, because the hosts that
-// enrolled keep their base URL; setting it the first time is allowed.
+// The base path cannot change or be removed, the default /classis included,
+// because the hosts that enrolled keep their base URL. An empty value is the
+// default, so writing or leaving out the default changes nothing.
 func TestNetEyeTenantValidatorKeepsTheBasePathOfTheClassisServer(t *testing.T) {
 	tenantWith := func(server *NetEyeClassisServerSpec) *NetEyeTenant {
 		tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
@@ -439,22 +440,27 @@ func TestNetEyeTenantValidatorKeepsTheBasePathOfTheClassisServer(t *testing.T) {
 		return tenant
 	}
 	v := tenantValidator(t)
-	set := tenantWith(&NetEyeClassisServerSpec{BasePath: "/classis"})
+	empty := func() *NetEyeTenant { return tenantWith(&NetEyeClassisServerSpec{}) }
+	path := func(basePath string) *NetEyeTenant { return tenantWith(&NetEyeClassisServerSpec{BasePath: basePath}) }
 	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
-		"setting it the first time": {tenantWith(&NetEyeClassisServerSpec{}), set},
-		"keeping it":                {set, set.DeepCopy()},
-		"keeping it empty":          {tenantWith(&NetEyeClassisServerSpec{}), tenantWith(&NetEyeClassisServerSpec{})},
+		"writing the default":     {empty(), path("/classis")},
+		"leaving out the default": {path("/classis"), empty()},
+		"keeping the default":     {empty(), empty()},
+		"keeping another path":    {path("/fleet"), path("/fleet")},
+		// A value that the rule now refuses was never served, so it can be fixed.
+		"fixing a refused value": {path("/classis/.."), path("/fleet")},
 	} {
 		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err != nil {
 			t.Errorf("%s rejected: %v", name, err)
 		}
 	}
-	for name, next := range map[string]*NetEyeTenant{
-		"changing it":                 tenantWith(&NetEyeClassisServerSpec{BasePath: "/fleet"}),
-		"emptying it":                 tenantWith(&NetEyeClassisServerSpec{}),
-		"removing the Classis Server": tenantWith(nil),
+	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
+		"moving from the default":     {empty(), path("/fleet")},
+		"changing it":                 {path("/fleet"), path("/agents")},
+		"going back to the default":   {path("/fleet"), empty()},
+		"removing the Classis Server": {path("/fleet"), tenantWith(nil)},
 	} {
-		_, err := v.ValidateUpdate(context.Background(), set, next)
+		_, err := v.ValidateUpdate(context.Background(), update.old, update.new)
 		if err == nil || !strings.Contains(err.Error(), "spec.classisServer.basePath") {
 			t.Errorf("%s: error = %v, want one naming spec.classisServer.basePath", name, err)
 		}
@@ -464,12 +470,13 @@ func TestNetEyeTenantValidatorKeepsTheBasePathOfTheClassisServer(t *testing.T) {
 // The webhook refuses a basePath the Classis Server would refuse at startup,
 // and names the field.
 func TestNetEyeTenantValidatorChecksTheBasePathOfTheClassisServer(t *testing.T) {
-	for _, ok := range []string{"", "/classis", "/fleet/classis", "/a-b_c.d~e"} {
+	for _, ok := range []string{"", "/classis", "/fleet/classis", "/a-b_c.d~e", "/.well-known", "/...", "/classis/..x"} {
 		if reason := ValidateClassisServerBasePath(ok); reason != "" {
 			t.Errorf("%q should be valid: %s", ok, reason)
 		}
 	}
-	for _, bad := range []string{"classis", "/", "/classis/", "//classis", "/classis//agents", "/classis?x=1", "/classis#top", "/with space", "/{id}", "/*"} {
+	// The Gateway API refuses a `.` or `..` segment in the path of a route.
+	for _, bad := range []string{"classis", "/", "/classis/", "//classis", "/classis//agents", "/classis?x=1", "/classis#top", "/with space", "/{id}", "/*", "/.", "/..", "/classis/.", "/classis/..", "/a/./b", "/a/../b"} {
 		tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
 		tenant.Spec.Database = externalTestDatabase()
 		tenant.Spec.ClassisServer = &NetEyeClassisServerSpec{BasePath: bad}

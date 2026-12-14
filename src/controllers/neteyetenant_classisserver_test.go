@@ -201,21 +201,21 @@ func TestClassisServerConfigUsesTheDatabaseOfTheTenant(t *testing.T) {
 	}
 }
 
-// base_path is written when the spec sets it and omitted when it is empty, so
-// that a tenant without it keeps the file it had; changing it changes the file,
-// and with it the configuration version that rolls the Deployment.
-func TestClassisServerConfigRendersTheBasePathOnlyWhenSet(t *testing.T) {
+// base_path is always written, /classis when the spec leaves it empty, because
+// the proxy forwards the path as it is; another path changes the file, and with
+// it the configuration version that rolls the Deployment.
+func TestClassisServerConfigRendersTheBasePathWithItsDefault(t *testing.T) {
 	tenant := classisServerTenant()
-	without := mustClassisServerConfig(t, tenant)
-	if strings.Contains(without, "base_path") {
-		t.Errorf("config names base_path while the spec leaves it empty:\n%s", without)
+	byDefault := mustClassisServerConfig(t, tenant)
+	if !strings.Contains(byDefault, `base_path = "/classis"`) {
+		t.Errorf("config lacks the default base_path:\n%s", byDefault)
 	}
-	tenant.Spec.ClassisServer.BasePath = "/classis"
-	with := mustClassisServerConfig(t, tenant)
-	if !strings.Contains(with, `base_path = "/classis"`) {
-		t.Errorf("config lacks base_path:\n%s", with)
+	tenant.Spec.ClassisServer.BasePath = "/fleet"
+	other := mustClassisServerConfig(t, tenant)
+	if !strings.Contains(other, `base_path = "/fleet"`) {
+		t.Errorf("config lacks base_path:\n%s", other)
 	}
-	if with == without {
+	if other == byDefault {
 		t.Error("a change of the base path leaves the configuration, and its version, unchanged")
 	}
 }
@@ -815,10 +815,10 @@ func TestClassisServerHasAListenerOnTheGatewayOfTheTenant(t *testing.T) {
 	}
 }
 
-// The route sends every request under the base path, without rewriting it, to
-// the Agent plane; without a base path it sends every request.
+// The route sends every request under the base path, /classis by default,
+// without rewriting it, to the Agent plane.
 func TestClassisServerRoutesItsBasePathToTheAgentPlane(t *testing.T) {
-	for basePath, wantPath := range map[string]string{"": "/", "/classis": "/classis"} {
+	for basePath, wantPath := range map[string]string{"": "/classis", "/fleet": "/fleet"} {
 		t.Run("basePath="+basePath, func(t *testing.T) {
 			tenant := classisServerTenant()
 			tenant.Spec.ClassisServer.BasePath = basePath
@@ -894,6 +894,32 @@ func TestClassisServerHasNoRouteWhenTheGatewayOfTheTenantIsManagedOutsideTheOper
 				t.Errorf("server = %#v, want ready, telling the administrator to route the Agent plane", result)
 			}
 		})
+	}
+}
+
+// The route goes from a Gateway that the operator no longer manages also in a
+// pass that waits for a Secret of the server.
+func TestClassisServerRemovesItsRouteWhileItWaitsForASecret(t *testing.T) {
+	r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(classisServerTenant())...)
+	reconcileTenant(t, r)
+	requireExists(context.Background(), t, c, httpRouteGVK, testTenant, classisServerName)
+
+	if err := c.Delete(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: "db"}}); err != nil {
+		t.Fatal(err)
+	}
+	tenant := getTenant(t, c, testTenant, testTenant)
+	tenant.Spec.Gateway = &neteye.NetEyeTenantGatewaySpec{Managed: ptr.To(false)}
+	if err := c.Update(context.Background(), tenant); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+
+	route := newUnstructured(httpRouteGVK, testTenant, classisServerName)
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(route), route); !apierrors.IsNotFound(err) {
+		t.Errorf("route err = %v, want deleted while the server waits for its Secret", err)
+	}
+	if result := classisServerResult(t, r, c); result.State != componentStateProgressing || result.Reason != "WaitingForSecrets" {
+		t.Errorf("server = %#v, want progressing until the Secret exists", result)
 	}
 }
 
