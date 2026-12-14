@@ -44,7 +44,6 @@ func classisServerTenant() *neteye.NetEyeTenant {
 	tenant := tenantResource()
 	tenant.Spec.Database = &neteye.TenantDatabaseSpec{Type: neteye.TenantDatabaseExternal, External: &neteye.TenantExternalDatabaseSpec{Host: "db.example.com", CASecret: neteye.NetEyeSecretKeySelector{Name: "db-ca", Key: "ca.crt"}}}
 	tenant.Spec.ClassisServer = &neteye.NetEyeClassisServerSpec{
-		Enabled:              true,
 		AdminUsersSecretName: "admin",
 		LogLevel:             "info",
 		Network:              neteye.ClassisServerNetworkSpec{AdminIngressCIDRs: []string{"10.0.1.0/24"}},
@@ -481,51 +480,78 @@ func TestClassisServerWaitsForItsSecrets(t *testing.T) {
 	}
 }
 
-func TestDisabledClassisServerLosesItsDeploymentOnly(t *testing.T) {
-	tenant := classisServerTenant()
-	objects := append([]client.Object{plainNamespace(testTenant), tenant, netEyeResource()}, externalSecrets()...)
-	r, c := newTenantReconciler(t, objects...)
-	reconcileTenant(t, r)
-	ctx := context.Background()
-
-	current := getTenant(t, c, testTenant, testTenant)
-	current.Spec.ClassisServer.Enabled = false
-	if err := c.Update(ctx, current); err != nil {
-		t.Fatal(err)
-	}
-	reconcileTenant(t, r)
-	if err := c.Get(ctx, types.NamespacedName{Namespace: testTenant, Name: classisServerName}, &appsv1.Deployment{}); err == nil {
-		t.Error("the Deployment of a disabled server remains")
-	}
-	if err := c.Get(ctx, types.NamespacedName{Namespace: testTenant, Name: classisServerName}, &corev1.Service{}); err != nil {
-		t.Errorf("the Service was removed: %v", err)
+// On a database of type Internal the operator runs no server: the tenant
+// gets no Deployment, Service, ConfigMap or Secret of the server, and the
+// component is ready with the reason that says why.
+func TestClassisServerOnInternalDatabaseDeploysNothing(t *testing.T) {
+	for name, database := range map[string]*neteye.TenantDatabaseSpec{
+		"database unset": nil,
+		"type unset":     {},
+		"type Internal":  {Type: neteye.TenantDatabaseInternal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenant := tenantResource()
+			tenant.Spec.Database = database
+			r, c := newTenantReconciler(t, plainNamespace(testTenant), tenant, netEyeResource())
+			reconcileTenant(t, r)
+			ctx := context.Background()
+			key := types.NamespacedName{Namespace: testTenant, Name: classisServerName}
+			for kind, object := range map[string]client.Object{"Deployment": &appsv1.Deployment{}, "Service": &corev1.Service{}, "ConfigMap": &corev1.ConfigMap{}} {
+				if err := c.Get(ctx, key, object); err == nil {
+					t.Errorf("the %s of the server exists on a database of type Internal", kind)
+				}
+			}
+			for _, secret := range []string{classisServerAdminSecretName, classisServerAdminUsersSecretName} {
+				if err := c.Get(ctx, types.NamespacedName{Namespace: testTenant, Name: secret}, &corev1.Secret{}); err == nil {
+					t.Errorf("the Secret %s exists on a database of type Internal", secret)
+				}
+			}
+			result, err := r.reconcileClassisServer(ctx, getTenant(t, c, testTenant, testTenant))
+			if err != nil || result.State != componentStateReady || result.Reason != classisServerDatabaseNotDeployedReason {
+				t.Errorf("server = %+v, %v; want ready with reason %s", result, err, classisServerDatabaseNotDeployedReason)
+			}
+		})
 	}
 }
 
-// The server, enabled or not, waits for the namespace alone: the database is
-// External, so nothing else in the cluster has to become ready first.
-func TestClassisServerWaitsForTheNamespaceAlone(t *testing.T) {
+// Every tenant has the node of the server, so that the server needs no new
+// node when it runs on a database of type Internal too. On a database of type
+// External it waits for the namespace alone: the database is External, so
+// nothing else in the cluster has to become ready first. On a database of type
+// Internal it waits for nothing, because it applies nothing.
+func TestClassisServerNodeDependsOnTheDatabaseType(t *testing.T) {
 	r := &NetEyeTenantReconciler{}
-	tenant := classisServerTenant()
-	for _, enabled := range []bool{true, false} {
-		tenant.Spec.ClassisServer.Enabled = enabled
-		nodes, _ := r.classisServerComponents(context.Background(), tenant)
-		if want := []componentID{tenantNamespaceComponentID}; len(nodes) != 1 || !reflect.DeepEqual(nodes[0].Dependencies, want) {
-			t.Errorf("enabled = %t: server nodes = %+v, want one node depending on %v", enabled, nodes, want)
+	internal := tenantResource()
+	for name, tc := range map[string]struct {
+		tenant *neteye.NetEyeTenant
+		want   []componentID
+	}{
+		"External": {classisServerTenant(), []componentID{tenantNamespaceComponentID}},
+		"Internal": {internal, nil},
+	} {
+		nodes, operations := r.classisServerComponents(context.Background(), tc.tenant)
+		if len(nodes) != 1 || nodes[0].ID != classisServerComponentID || !reflect.DeepEqual(nodes[0].Dependencies, tc.want) {
+			t.Errorf("%s: server nodes = %+v, want one node depending on %v", name, nodes, tc.want)
+		}
+		if _, ok := operations[classisServerComponentID]; !ok {
+			t.Errorf("%s: no operation for the server", name)
 		}
 	}
 }
 
-// A tenant that bypassed the webhook without a database is not served: the
-// server reports the rule it breaks.
-func TestClassisServerRefusesATenantWithoutDatabase(t *testing.T) {
+// A tenant on an External database that bypassed the webhook without
+// spec.classisServer is not served: the server reports the rule it breaks.
+func TestClassisServerRefusesAnExternalTenantWithoutSettings(t *testing.T) {
 	tenant := classisServerTenant()
-	tenant.Spec.Database = nil
+	tenant.Spec.ClassisServer = nil
 	objects := append([]client.Object{plainNamespace(testTenant), tenant, netEyeResource()}, externalSecrets()...)
 	r, c := newTenantReconciler(t, objects...)
 	reconcileTenantRequestAllowingError(t, r)
-	if state, message := tenantComponentState(t, c, classisServerComponentID); state != "failed" || !strings.Contains(message, "database") {
-		t.Errorf("server is %q: %q, want failed naming database", state, message)
+	if state, message := tenantComponentState(t, c, classisServerComponentID); state != "failed" || !strings.Contains(message, "spec.classisServer") {
+		t.Errorf("server is %q: %q, want failed naming spec.classisServer", state, message)
+	}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: classisServerName}, &appsv1.Deployment{}); err == nil {
+		t.Error("the Deployment exists without the settings of the server")
 	}
 }
 

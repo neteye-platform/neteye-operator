@@ -180,7 +180,15 @@ With `spec.gateway.managed: false`, in the `NetEye` resource or in the
 
 `spec.database` is the PostgreSQL of a tenant, shared by the services of the
 tenant that need one; each service has a database and a role of its own on
-it. The only type is `External`, a PostgreSQL that someone else runs:
+it. The type says who runs it:
+
+- `Internal`, the default: a PostgreSQL in the cluster that the operator will
+  run. The operator does not deploy it yet, so a tenant of type `Internal`
+  has no database.
+- `External`: a PostgreSQL that someone else runs.
+
+Every tenant has `spec.database`; when you do not set it, it is
+`{type: Internal}`. An `External` database is set like this:
 
 ```yaml
 spec:
@@ -200,8 +208,51 @@ spec:
 
 The services connect with TLS and verify the server certificate. The operator
 creates nothing on the PostgreSQL: the databases and the roles of the services
-must exist. Once set, `spec.database` cannot be removed and its type cannot
-change.
+must exist.
+
+The type can change only from `Internal` to `External`: a normal
+`kubectl apply` of the tenant with `type: External`, `external` and
+`classisServer` (see the next section) is enough, and no records move. The
+type cannot change from `External` back to `Internal`, and an `External`
+database cannot be removed. A later release that deploys the `Internal`
+database makes the type immutable: set `External` on the tenants that need it
+before that upgrade.
+
+`kubectl get neteyetenant` shows the type in the `Database` column.
+
+### Classis Server of a tenant
+
+The type of the database decides whether the operator runs the Classis Server
+of a tenant. `spec.classisServer` holds the settings of the server and does
+not turn it on:
+
+- `External`: the operator runs the server. `spec.classisServer` is required,
+  with the credentials of the server on the PostgreSQL, because only you know
+  them. The database (by default `classis`) and the role must exist.
+- `Internal`: the operator does not run the server yet, and admission refuses
+  `spec.classisServer`. A later release runs the server on `Internal` too,
+  with credentials that the operator creates.
+
+```yaml
+spec:
+  database:
+    type: External
+    external:
+      host: pg.example.com
+      caSecret:
+        name: tenant-db-ca
+        key: ca.crt
+  classisServer:
+    dbConnection:
+      # The default is classis.
+      dbName: classis
+      usernameSecret:
+        name: classis-db
+        key: username
+      passwordSecret:
+        name: classis-db
+        key: password
+```
 
 ### Procedure gates
 

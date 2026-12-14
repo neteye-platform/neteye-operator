@@ -9,20 +9,15 @@ const (
 	DefaultClassisServerDBName = "classis"
 )
 
-// NetEyeClassisServerSpec defines the Classis Server of a tenant: one
-// instance, with its records in the PostgreSQL of the tenant. The artifacts of
-// the packages uploaded to it live in an emptyDir of its pod and are lost when
-// the pod is replaced. The image is the one the operator ships for the NetEye
-// version.
+// NetEyeClassisServerSpec holds the settings of the Classis Server of a
+// tenant: one instance, with its records in the PostgreSQL of the tenant. The
+// artifacts of the packages uploaded to it live in an emptyDir of its pod and
+// are lost when the pod is replaced. The image is the one the operator ships
+// for the NetEye version.
 type NetEyeClassisServerSpec struct {
-	// Enabled runs the server. When false, the operator removes the Deployment
-	// and leaves the database, the Service and the policies in place.
-	// +kubebuilder:default=true
-	Enabled bool `json:"enabled"`
-
 	// DBConnection is how the server connects to the PostgreSQL of the tenant.
-	// The database and the role must exist, and usernameSecret and
-	// passwordSecret are required.
+	// On a database of type External, the database and the role must exist,
+	// and usernameSecret and passwordSecret are required.
 	// +kubebuilder:validation:Optional
 	DBConnection *ClassisServerDBConnectionSpec `json:"dbConnection,omitempty"`
 
