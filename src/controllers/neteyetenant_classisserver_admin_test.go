@@ -194,10 +194,12 @@ func TestClassisServerWithItsOwnUsersSecretGeneratesNothing(t *testing.T) {
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: classisServerName}, deployment); err != nil {
 		t.Fatalf("Deployment: %v", err)
 	}
-	for _, volume := range deployment.Spec.Template.Spec.Volumes {
-		if volume.Name == "admin-users" && volume.Secret.SecretName != "admin" {
-			t.Errorf("the pod mounts %q, want admin", volume.Secret.SecretName)
-		}
+	volume := volumeNamed(deployment.Spec.Template.Spec, "admin-users")
+	if volume == nil || volume.Secret == nil {
+		t.Fatalf("the pod has no Secret volume admin-users: %v", deployment.Spec.Template.Spec.Volumes)
+	}
+	if volume.Secret.SecretName != "admin" {
+		t.Errorf("the pod mounts %q, want admin", volume.Secret.SecretName)
 	}
 }
 

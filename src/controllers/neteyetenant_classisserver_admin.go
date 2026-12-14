@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 
@@ -171,37 +172,50 @@ func (r *NetEyeTenantReconciler) getSecretIfPresent(ctx context.Context, namespa
 	return secret, nil
 }
 
-// secretVersions lists the resource versions of the Secrets names as one
-// string for a pod template annotation: the
-// pod reads those files at startup only, so a change of one of them rolls the
-// pod. It names resource versions rather than digesting the data, as the
-// collector does, so that no hash of a secret reaches the pod template; a write
-// that changes only the metadata of a Secret rolls the pod too. A source that
-// does not exist is listed as absent.
-func (r *NetEyeTenantReconciler) secretVersions(ctx context.Context, namespace string, secretNames []string) (string, error) {
-	unique := map[string]struct{}{}
-	for _, name := range secretNames {
-		if name != "" {
-			unique[name] = struct{}{}
+// classisServerSecrets reads each Secret of keys once. missing names, sorted,
+// each Secret that does not exist and, as secret/key, each key that a Secret
+// does not hold, so that the pod is not created only to stay in
+// ContainerCreating or to fail at its start. versions lists the resource
+// versions of the Secrets as one string for a pod template annotation: the pod
+// reads those files at startup only, so a change of one of them rolls the pod.
+// It names resource versions rather than digesting the data, as the collector
+// does, so that no hash of a secret reaches the pod template; a write that
+// changes only the metadata of a Secret rolls the pod too. versions is empty
+// while something is missing, so that the caller waits and never records an
+// absent Secret in the pod template.
+func (r *NetEyeTenantReconciler) classisServerSecrets(ctx context.Context, namespace string, keys []neteye.NetEyeSecretKeySelector) (versions string, missing []string, err error) {
+	keysOf := map[string][]string{}
+	for _, key := range keys {
+		if key.Name != "" {
+			keysOf[key.Name] = append(keysOf[key.Name], key.Key)
 		}
 	}
-	names := make([]string, 0, len(unique))
-	for name := range unique {
+	names := make([]string, 0, len(keysOf))
+	for name := range keysOf {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 
-	versions := make([]string, 0, len(names))
+	found := make([]string, 0, len(names))
 	for _, name := range names {
 		secret, err := r.getSecretIfPresent(ctx, namespace, name)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if secret == nil {
-			versions = append(versions, "secret/"+name+"=absent")
+			missing = append(missing, name)
 			continue
 		}
-		versions = append(versions, "secret/"+name+"="+secret.ResourceVersion)
+		for _, key := range keysOf[name] {
+			if _, ok := secret.Data[key]; !ok && !slices.Contains(missing, name+"/"+key) {
+				missing = append(missing, name+"/"+key)
+			}
+		}
+		found = append(found, "secret/"+name+"="+secret.ResourceVersion)
 	}
-	return strings.Join(versions, ","), nil
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return "", missing, nil
+	}
+	return strings.Join(found, ","), nil, nil
 }

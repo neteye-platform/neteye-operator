@@ -63,10 +63,13 @@ func classisServerTenant() *neteye.NetEyeTenant {
 // the admin users, the database credentials and the CA of the database.
 func externalSecrets() []client.Object { return classisServerSecrets("admin", "db", "db-ca") }
 
+// classisServerSecrets are Secrets that each hold every key that the server
+// reads from one of them: the users file, the credentials and the CA of the
+// database.
 func classisServerSecrets(names ...string) []client.Object {
 	objects := make([]client.Object, 0, len(names))
 	for _, name := range names {
-		objects = append(objects, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: name}})
+		objects = append(objects, secretWithData(name, map[string]string{"basic-users": "admin = \"a\"\n", "username": "classis", "password": "p", "ca.crt": "ca"}))
 	}
 	return objects
 }
@@ -541,6 +544,49 @@ func TestClassisServerWaitsForItsSecrets(t *testing.T) {
 	}
 }
 
+// A Secret that exists without a key that the pod reads is not enough: the
+// pod would fail at its start, so the server waits and names the Secret and the
+// key, without their values.
+func TestClassisServerWaitsForTheKeysOfItsSecrets(t *testing.T) {
+	objects := []client.Object{plainNamespace(testTenant), classisServerTenant(), netEyeResource(),
+		secretWithData("admin", map[string]string{"other": "x"}),
+		secretWithData("db", map[string]string{"password": "secret-value"}),
+		secretWithData("db-ca", map[string]string{"ca.pem": "ca"})}
+	r, c := newTenantReconciler(t, objects...)
+	reconcileTenant(t, r)
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: classisServerName}, &appsv1.Deployment{}); err == nil {
+		t.Error("the Deployment exists although its Secrets miss keys")
+	}
+	state, message := tenantComponentState(t, c, classisServerComponentID)
+	if state != "waiting" || !strings.Contains(message, "waiting for Secrets: admin/basic-users, db-ca/ca.crt, db/username") {
+		t.Errorf("server is %q: %q, want waiting for the missing keys", state, message)
+	}
+	if strings.Contains(message, "secret-value") || strings.Contains(message, "db/password") {
+		t.Errorf("message %q names a key that exists or a value", message)
+	}
+}
+
+// A Secret deleted after the server runs leaves the Deployment as it is: the
+// pass waits for the Secret, and no absent Secret reaches the pod template,
+// which would replace a working pod with one that cannot start.
+func TestClassisServerKeepsItsPodWhileASecretIsMissing(t *testing.T) {
+	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenant(), netEyeResource()}, externalSecrets()...)
+	r, c := newTenantReconciler(t, objects...)
+	reconcileTenant(t, r)
+	before := secretsVersionsOf(t, c)
+
+	if err := c.Delete(context.Background(), getSecret(t, c, "db")); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+	if after := secretsVersionsOf(t, c); after != before || strings.Contains(after, "absent") {
+		t.Errorf("the secrets versions went from %q to %q, want them kept while a Secret is missing", before, after)
+	}
+	if state, message := tenantComponentState(t, c, classisServerComponentID); state != "waiting" || !strings.Contains(message, "waiting for Secrets: db") {
+		t.Errorf("server is %q: %q, want waiting for the Secret db", state, message)
+	}
+}
+
 // On a database of type Internal the operator runs no server: the tenant
 // gets no Deployment, Service, ConfigMap or Secret of the server, and the
 // component is ready with the reason that says why.
@@ -951,6 +997,38 @@ func TestClassisServerHasNoRouteWhenTheGatewayOfTheTenantIsManagedOutsideTheOper
 				t.Errorf("server = %#v, want ready, telling the administrator to route the Agent plane", result)
 			}
 		})
+	}
+}
+
+// A tenant that manages its Gateway outside the operator says so itself, so its
+// route goes also while the NetEye resource is missing. Only a tenant that
+// still wants a managed Gateway waits for the NetEye resource.
+func TestClassisServerRemovesItsRouteWithoutTheNetEyeResourceWhenTheTenantManagesItsGateway(t *testing.T) {
+	r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(classisServerTenant())...)
+	reconcileTenant(t, r)
+	requireExists(context.Background(), t, c, httpRouteGVK, testTenant, classisServerName)
+
+	ne := &neteye.NetEye{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: neteye.NetEyeNamespace, Name: "neteye"}, ne); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(context.Background(), ne); err != nil {
+		t.Fatal(err)
+	}
+	tenant := getTenant(t, c, testTenant, testTenant)
+	tenant.Spec.Gateway = &neteye.NetEyeTenantGatewaySpec{Managed: ptr.To(false)}
+	if err := c.Update(context.Background(), tenant); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+
+	route := newUnstructured(httpRouteGVK, testTenant, classisServerName)
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(route), route); !apierrors.IsNotFound(err) {
+		t.Errorf("route err = %v, want deleted although the NetEye resource is missing", err)
+	}
+	markClassisServerDeploymentReady(t, c)
+	if result := classisServerResult(t, r, c); result.State != componentStateReady {
+		t.Errorf("server = %#v, want ready without waiting for the NetEye resource", result)
 	}
 }
 

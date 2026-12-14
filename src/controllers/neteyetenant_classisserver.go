@@ -7,16 +7,13 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
@@ -493,8 +490,11 @@ func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, ten
 	if err := r.ensureGeneratedAdminSecrets(ctx, tenant); err != nil {
 		return degradedResult(classisServerComponentID, "AdminSecretFailed", err.Error(), r.failureRequeue(), err)
 	}
-	secrets := classisServerSecretNames(tenant)
-	if missing, err := r.missingSecrets(ctx, tenant.Namespace, secrets); err != nil {
+	// One read of each Secret gives both what is missing and the versions that
+	// the pod template records, so that a Secret deleted during the pass
+	// cannot reach the template as a version: the pass waits instead.
+	secretsVersions, missing, err := r.classisServerSecrets(ctx, tenant.Namespace, classisServerSecretKeys(tenant))
+	if err != nil {
 		return degradedResult(classisServerComponentID, "SecretCheckFailed", err.Error(), r.failureRequeue(), err)
 	} else if len(missing) > 0 {
 		return progressingResult(classisServerComponentID, "WaitingForSecrets", "waiting for Secrets: "+strings.Join(missing, ", "), r.progressingRequeue())
@@ -517,10 +517,6 @@ func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, ten
 	}
 	if err := resources.EnsureNetworkPolicy(ctx, r.Client, tenant.Namespace, classisServerName, classisServerNetworkPolicySpec(tenant), owner); err != nil {
 		return degradedResult(classisServerComponentID, "NetworkPolicyFailed", err.Error(), r.failureRequeue(), err)
-	}
-	secretsVersions, err := r.secretVersions(ctx, tenant.Namespace, secrets)
-	if err != nil {
-		return degradedResult(classisServerComponentID, "SecretCheckFailed", err.Error(), r.failureRequeue(), err)
 	}
 	if err := resources.EnsureDeployment(ctx, r.Client, classisServerDeployment(tenant, images.ClassisServerImage, images.ClassisPackagesImage, configVersion, secretsVersions), owner); err != nil {
 		return degradedResult(classisServerComponentID, "DeploymentFailed", err.Error(), r.failureRequeue(), err)
@@ -549,9 +545,12 @@ type classisServerRoute struct {
 // moves to the Gateway of the tenant only once the tenant controls it, so it
 // never leaves a Gateway that serves it for one that the tenant could not
 // create. While the operator does not manage the Gateway of the tenant, the
-// route is removed. On an error it returns the reason of the failure too.
+// route is removed. A tenant that manages its Gateway outside the operator
+// needs no NetEye resource to say so, so its route is removed also while the
+// NetEye resource is missing. On an error it returns the reason of the failure
+// too.
 func (r *NetEyeTenantReconciler) ensureClassisServerRoute(ctx context.Context, tenant *neteye.NetEyeTenant, owner metav1.OwnerReference) (classisServerRoute, string, error) {
-	managed := r.GatewayComponent != nil
+	managed := r.GatewayComponent != nil && tenant.Spec.Gateway.EffectiveManaged()
 	if managed {
 		ne, err := r.netEye(ctx)
 		if err != nil {
@@ -627,31 +626,15 @@ func (r *NetEyeTenantReconciler) classisServerRouteResult(ctx context.Context, t
 	return readyResult(classisServerComponentID, "Available", fmt.Sprintf("The Classis Server is ready on https://%s%s", classisServerHostname(tenant), tenant.Spec.ClassisServer.EffectiveBasePath()))
 }
 
-// classisServerSecretNames names every Secret the pod of the server mounts or
-// reads its environment from.
-func classisServerSecretNames(tenant *neteye.NetEyeTenant) []string {
+// classisServerSecretKeys names every Secret key the pod of the server mounts
+// or reads its environment from: the users file of the operator plane, the
+// credentials of the database and the CA of the database.
+func classisServerSecretKeys(tenant *neteye.NetEyeTenant) []neteye.NetEyeSecretKeySelector {
 	username, password := classisServerDBCredentials(tenant)
-	return []string{classisServerAdminUsersSecret(tenant.Spec.ClassisServer), username.Name, password.Name, tenantDatabaseEndpointOf(tenant).CASecret.Name}
-}
-
-// missingSecrets names the Secrets among names that do not exist yet, so that
-// the pod is not created only to stay in ContainerCreating.
-func (r *NetEyeTenantReconciler) missingSecrets(ctx context.Context, namespace string, names []string) ([]string, error) {
-	seen := map[string]struct{}{}
-	var missing []string
-	for _, name := range names {
-		if _, done := seen[name]; done || name == "" {
-			continue
-		}
-		seen[name] = struct{}{}
-		err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &corev1.Secret{})
-		switch {
-		case apierrors.IsNotFound(err):
-			missing = append(missing, name)
-		case err != nil:
-			return nil, fmt.Errorf("get Secret %q: %w", name, err)
-		}
+	return []neteye.NetEyeSecretKeySelector{
+		{Name: classisServerAdminUsersSecret(tenant.Spec.ClassisServer), Key: classisServerAdminUsersKey},
+		username,
+		password,
+		tenantDatabaseEndpointOf(tenant).CASecret,
 	}
-	sort.Strings(missing)
-	return missing, nil
 }
