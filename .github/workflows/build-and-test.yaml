@@ -117,8 +117,10 @@ jobs:
           cache-dependency-path: src/go.sum
 
       # The Server refuses a key of its configuration that it does not know, so
-      # an image that predates one the operator renders stops every tenant.
-      - name: Start the pinned image on the rendered configuration
+      # an image that predates one the operator renders stops every tenant. The
+      # init container runs again on its volume whenever the pod restarts, so
+      # it must fill the repository of the Server again.
+      - name: Start the pinned images
         working-directory: src
         run: make test-classis-server-image
 

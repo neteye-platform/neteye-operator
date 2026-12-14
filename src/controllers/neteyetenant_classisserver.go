@@ -40,6 +40,19 @@ const (
 	// classisServerRepositoryPath is where the init container puts the Package
 	// repository and the server reads it. The image keeps it in /repository.
 	classisServerRepositoryPath = "/srv/classis/repository"
+	// classisServerCopyPackages is the script of the init container. The kubelet
+	// runs an init container again on the same emptyDir when the pod restarts,
+	// after a reboot of the node for example. The image keeps the files and the
+	// directories of the repository read-only, and cp keeps their mode, so a
+	// second copy cannot replace a file. The script empties the volume first:
+	// the directories become writable, since nothing in a read-only directory
+	// can be removed, even by its owner. A run that stopped halfway leaves
+	// nothing behind either.
+	classisServerCopyPackages = "set -e\n" +
+		"cd " + classisServerRepositoryPath + "\n" +
+		"find . -mindepth 1 -type d -exec chmod u+w {} +\n" +
+		"find . -mindepth 1 -delete\n" +
+		"cp -R /repository/. .\n"
 	// classisServerRepositoryLimit bounds the volume of the repository: the
 	// supervisor Packages of two releases take about 82 MB.
 	classisServerRepositoryLimit = "256Mi"
@@ -305,7 +318,7 @@ func classisServerDeployment(tenant *neteye.NetEyeTenant, image, packagesImage, 
 					InitContainers: []corev1.Container{{
 						Name:            "packages",
 						Image:           packagesImage,
-						Command:         []string{"cp", "-R", "/repository/.", classisServerRepositoryPath + "/"},
+						Command:         []string{"sh", "-c", classisServerCopyPackages},
 						VolumeMounts:    []corev1.VolumeMount{{Name: "repository", MountPath: classisServerRepositoryPath}},
 						SecurityContext: restrictedContainerSecurityContext(),
 					}},

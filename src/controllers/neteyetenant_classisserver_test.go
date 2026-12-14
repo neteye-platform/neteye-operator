@@ -294,8 +294,12 @@ func TestClassisServerDeploymentCopiesThePackagesFromAnImage(t *testing.T) {
 		t.Fatalf("init containers = %d, want 1", len(pod.InitContainers))
 	}
 	init := pod.InitContainers[0]
-	if init.Name != "packages" || init.Image != "packages" || !reflect.DeepEqual(init.Command, []string{"cp", "-R", "/repository/.", "/srv/classis/repository/"}) {
-		t.Errorf("init container = %s %s %v", init.Name, init.Image, init.Command)
+	if init.Name != "packages" || init.Image != "packages" || len(init.Command) != 3 || !reflect.DeepEqual(init.Command[:2], []string{"sh", "-c"}) {
+		t.Fatalf("init container = %s %s %v", init.Name, init.Image, init.Command)
+	}
+	// make test-classis-server-image runs the script in the image, twice.
+	if script := init.Command[2]; !strings.Contains(script, "cd /srv/classis/repository\n") || !strings.HasSuffix(script, "cp -R /repository/. .\n") {
+		t.Errorf("init container script:\n%s", script)
 	}
 	if init.SecurityContext == nil || !*init.SecurityContext.ReadOnlyRootFilesystem || *init.SecurityContext.AllowPrivilegeEscalation || *pod.SecurityContext.RunAsUser != classisServerUID || !*pod.SecurityContext.RunAsNonRoot {
 		t.Errorf("init container is not restricted and non-root: %#v", init.SecurityContext)
