@@ -7,6 +7,7 @@ import (
 	"context"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -740,6 +741,8 @@ func classisServerResult(t *testing.T, r *NetEyeTenantReconciler, c client.Clien
 	return result
 }
 
+// markClassisServerDeploymentReady writes the status of the Deployment of the
+// server, with all its replicas ready and updated.
 func markClassisServerDeploymentReady(t *testing.T, c client.Client) {
 	t.Helper()
 	deployment := &appsv1.Deployment{}
@@ -845,33 +848,123 @@ func TestClassisServerRoutesItsBasePathToTheAgentPlane(t *testing.T) {
 	}
 }
 
-// While the operator does not manage the Gateway of the tenant, the server has
+// While the operator does not manage the Gateway of the tenant, because the
+// NetEye resource or the tenant manages it outside the operator, the server has
 // no route and no listener, and it is ready: the administrator routes the Agent
 // plane.
 func TestClassisServerHasNoRouteWhenTheGatewayOfTheTenantIsManagedOutsideTheOperator(t *testing.T) {
+	for name, unmanage := range map[string]func(t *testing.T, c client.Client){
+		"NetEye": func(t *testing.T, c client.Client) {
+			ne := &neteye.NetEye{}
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: neteye.NetEyeNamespace, Name: "neteye"}, ne); err != nil {
+				t.Fatal(err)
+			}
+			ne.Spec.Gateway.Managed = ptr.To(false)
+			if err := c.Update(context.Background(), ne); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"tenant": func(t *testing.T, c client.Client) {
+			tenant := getTenant(t, c, testTenant, testTenant)
+			tenant.Spec.Gateway = &neteye.NetEyeTenantGatewaySpec{Managed: ptr.To(false)}
+			if err := c.Update(context.Background(), tenant); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(classisServerTenant())...)
+			reconcileTenant(t, r)
+			requireExists(context.Background(), t, c, httpRouteGVK, testTenant, classisServerName)
+			requireExists(context.Background(), t, c, certificateGVK, testTenant, tenantgateway.ListenerCertificateName("classis"))
+
+			unmanage(t, c)
+			reconcileTenant(t, r)
+
+			for _, object := range []*unstructured.Unstructured{
+				newUnstructured(httpRouteGVK, testTenant, classisServerName),
+				newUnstructured(certificateGVK, testTenant, tenantgateway.ListenerCertificateName("classis")),
+			} {
+				if err := c.Get(context.Background(), client.ObjectKeyFromObject(object), object); !apierrors.IsNotFound(err) {
+					t.Errorf("%s %s err = %v, want deleted with the Gateway of the tenant managed outside the operator", object.GetKind(), object.GetName(), err)
+				}
+			}
+			markClassisServerDeploymentReady(t, c)
+			if result := classisServerResult(t, r, c); result.State != componentStateReady || !strings.Contains(result.Message, "route "+classisServerHostnameOfTestTenant+" to the Service classis-server on port 4320 yourself") {
+				t.Errorf("server = %#v, want ready, telling the administrator to route the Agent plane", result)
+			}
+		})
+	}
+}
+
+// Without a NetEye resource the server runs, but its route waits: only the
+// NetEye resource tells whether the operator manages the Gateway of the tenant.
+func TestClassisServerRouteWaitsForTheNetEyeResource(t *testing.T) {
+	objects := append([]client.Object{plainNamespace(testTenant), classisServerTenant()}, externalSecrets()...)
+	r, c := newTenantReconcilerWithRDP(t, objects...)
+	reconcileTenant(t, r)
+
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: classisServerName}, &appsv1.Deployment{}); err != nil {
+		t.Fatalf("Deployment: %v", err)
+	}
+	route := newUnstructured(httpRouteGVK, testTenant, classisServerName)
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(route), route); !apierrors.IsNotFound(err) {
+		t.Errorf("route err = %v, want none without a NetEye resource", err)
+	}
+	markClassisServerDeploymentReady(t, c)
+	if result := classisServerResult(t, r, c); result.State != componentStateProgressing || result.Reason != "WaitingForNetEye" {
+		t.Errorf("server = %#v, want progressing until the NetEye resource exists", result)
+	}
+}
+
+// A rename moves the route in the pass that creates the renamed Gateway and
+// deletes the earlier one, so the route does not stay on a deleted Gateway.
+func TestClassisServerMovesItsRouteToTheRenamedGatewayInThePassOfTheRename(t *testing.T) {
 	r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(classisServerTenant())...)
 	reconcileTenant(t, r)
 	requireExists(context.Background(), t, c, httpRouteGVK, testTenant, classisServerName)
-	requireExists(context.Background(), t, c, certificateGVK, testTenant, tenantgateway.ListenerCertificateName("classis"))
 
 	tenant := getTenant(t, c, testTenant, testTenant)
-	tenant.Spec.Gateway = &neteye.NetEyeTenantGatewaySpec{Managed: ptr.To(false)}
+	tenant.Spec.Gateway = &neteye.NetEyeTenantGatewaySpec{Name: "renamed"}
 	if err := c.Update(context.Background(), tenant); err != nil {
 		t.Fatal(err)
 	}
 	reconcileTenant(t, r)
 
-	for _, object := range []*unstructured.Unstructured{
-		newUnstructured(httpRouteGVK, testTenant, classisServerName),
-		newUnstructured(certificateGVK, testTenant, tenantgateway.ListenerCertificateName("classis")),
-	} {
-		if err := c.Get(context.Background(), client.ObjectKeyFromObject(object), object); !apierrors.IsNotFound(err) {
-			t.Errorf("%s %s err = %v, want deleted with the Gateway of the tenant managed outside the operator", object.GetKind(), object.GetName(), err)
-		}
+	gateway := requireExists(context.Background(), t, c, gatewayGVK, testTenant, "renamed")
+	listeners, _, _ := unstructured.NestedSlice(gateway.Object, "spec", "listeners")
+	if !slices.ContainsFunc(listeners, func(raw any) bool { return raw.(map[string]any)["name"] == "classis" }) {
+		t.Errorf("listeners of the renamed Gateway = %v, want the listener classis", listeners)
 	}
-	markClassisServerDeploymentReady(t, c)
-	if result := classisServerResult(t, r, c); result.State != componentStateReady || !strings.Contains(result.Message, "route "+classisServerHostnameOfTestTenant+" to the Service classis-server on port 4320 yourself") {
-		t.Errorf("server = %#v, want ready, telling the administrator to route the Agent plane", result)
+	route := requireExists(context.Background(), t, c, httpRouteGVK, testTenant, classisServerName)
+	if parents, _, _ := unstructured.NestedSlice(route.Object, "spec", "parentRefs"); len(parents) != 1 || parents[0].(map[string]any)["name"] != "renamed" || parents[0].(map[string]any)["sectionName"] != "classis" {
+		t.Errorf("route parents = %v, want the listener classis of the renamed Gateway", parents)
+	}
+}
+
+// The garbage collector removes the route with the tenant, but not the Secret
+// of the listener certificate, which cert-manager writes without an owner: the
+// namespace stays, so the deletion of the tenant removes it with the Gateway.
+func TestClassisServerListenerCertificateGoesWithTheTenant(t *testing.T) {
+	r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(classisServerTenant())...)
+	reconcileTenant(t, r)
+	requireExists(context.Background(), t, c, certificateGVK, testTenant, tenantgateway.ListenerCertificateName("classis"))
+	listenerSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: tenantgateway.ListenerSecretName("classis"), Annotations: map[string]string{"cert-manager.io/certificate-name": tenantgateway.ListenerCertificateName("classis")}}, Type: corev1.SecretTypeTLS}
+	if err := c.Create(context.Background(), listenerSecret); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Delete(context.Background(), getTenant(t, c, testTenant, testTenant)); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+
+	certificate := newUnstructured(certificateGVK, testTenant, tenantgateway.ListenerCertificateName("classis"))
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(certificate), certificate); !apierrors.IsNotFound(err) {
+		t.Errorf("listener Certificate err = %v, want deleted with the tenant", err)
+	}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(listenerSecret), &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Errorf("listener Secret err = %v, want deleted with the tenant", err)
 	}
 }
 

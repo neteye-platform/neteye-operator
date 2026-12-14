@@ -324,7 +324,7 @@ func classisServerDeployment(tenant *neteye.NetEyeTenant, image, configVersion, 
 }
 
 // classisServerService exposes the two planes inside the cluster. The proxies of
-// the PCS nodes publish the agent plane through the Gateway of the tenant; the
+// the PCS nodes publish the Agent plane through the Gateway of the tenant; the
 // operator plane stays internal, and the network policy decides who reaches it.
 func classisServerService(tenant *neteye.NetEyeTenant) *corev1.Service {
 	return &corev1.Service{
@@ -376,7 +376,7 @@ func anyPeerPorts(ports []any) map[string]any {
 // classisServerNetworkPolicySpec opens, over the default deny of the tenant, the
 // planes of the server, its way to PostgreSQL and to DNS.
 //
-// The agent plane (4320) admits the Gateway of the tenant, which the PCS proxy
+// The Agent plane (4320) admits the Gateway of the tenant, which the PCS proxy
 // sends the agents to. A native policy cannot select the proxy of the Gateway,
 // so the port is open to any source, as for Keycloak and Guacamole, and the
 // server admits an agent only by the bearer token it issued, on /v1/opamp and on
@@ -484,9 +484,9 @@ func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, ten
 	if err := resources.EnsureDeployment(ctx, r.Client, classisServerDeployment(tenant, images.ClassisServerImage, configVersion, secretsVersions), owner); err != nil {
 		return degradedResult(classisServerComponentID, "DeploymentFailed", err.Error(), r.failureRequeue(), err)
 	}
-	route, err := r.ensureClassisServerRoute(ctx, tenant, owner)
+	route, reason, err := r.ensureClassisServerRoute(ctx, tenant, owner)
 	if err != nil {
-		return degradedResult(classisServerComponentID, "RouteFailed", err.Error(), r.failureRequeue(), err)
+		return degradedResult(classisServerComponentID, reason, err.Error(), r.failureRequeue(), err)
 	}
 	ready, message, err := resources.IsDeploymentReady(ctx, r.Client, tenant.Namespace, classisServerName)
 	if err != nil {
@@ -512,37 +512,37 @@ type classisServerRoute struct {
 // moves to the Gateway of the tenant only once the tenant controls it, so it
 // never leaves a Gateway that serves it for one that the tenant could not
 // create. While the operator does not manage the Gateway of the tenant, the
-// route is removed.
-func (r *NetEyeTenantReconciler) ensureClassisServerRoute(ctx context.Context, tenant *neteye.NetEyeTenant, owner metav1.OwnerReference) (classisServerRoute, error) {
+// route is removed. On an error it returns the reason of the failure too.
+func (r *NetEyeTenantReconciler) ensureClassisServerRoute(ctx context.Context, tenant *neteye.NetEyeTenant, owner metav1.OwnerReference) (classisServerRoute, string, error) {
 	managed := r.GatewayComponent != nil
 	if managed {
 		ne, err := r.netEye(ctx)
 		if err != nil {
-			return classisServerRoute{}, fmt.Errorf("read the NetEye resource: %w", err)
+			return classisServerRoute{}, "NetEyeUnavailable", fmt.Errorf("failed to read the NetEye resource: %w", err)
 		}
 		if ne == nil {
-			return classisServerRoute{waitingReason: "WaitingForNetEye", waitingMessage: fmt.Sprintf("waiting for the NetEye resource in namespace %q, which tells whether the operator manages the Gateway of the tenant", neteye.NetEyeNamespace)}, nil
+			return classisServerRoute{waitingReason: "WaitingForNetEye", waitingMessage: fmt.Sprintf("waiting for the NetEye resource in namespace %q, which tells whether the operator manages the Gateway of the tenant", neteye.NetEyeNamespace)}, "", nil
 		}
 		managed = tenantGatewayManaged(ne, tenant)
 	}
 	if !managed {
 		if err := resources.DeleteHTTPRoute(ctx, r.Client, tenant.Namespace, classisServerName, owner); err != nil {
-			return classisServerRoute{}, fmt.Errorf("delete HTTPRoute %s: %w", classisServerName, err)
+			return classisServerRoute{}, "RouteFailed", fmt.Errorf("delete HTTPRoute %s: %w", classisServerName, err)
 		}
-		return classisServerRoute{}, nil
+		return classisServerRoute{}, "", nil
 	}
 	gateway := resources.GatewayRef{Namespace: tenant.Namespace, Name: tenant.Spec.Gateway.EffectiveName()}
 	controlled, err := resources.GatewayControlledBy(ctx, r.Client, gateway, owner)
 	if err != nil {
-		return classisServerRoute{}, fmt.Errorf("read Gateway %s: %w", gateway.Name, err)
+		return classisServerRoute{}, "RouteFailed", fmt.Errorf("read Gateway %s: %w", gateway.Name, err)
 	}
 	if !controlled {
-		return classisServerRoute{waitingReason: "GatewayNotReady", waitingMessage: fmt.Sprintf("waiting for the Gateway %s/%s of the tenant before the route %s attaches to it", gateway.Namespace, gateway.Name, classisServerName)}, nil
+		return classisServerRoute{waitingReason: "GatewayNotReady", waitingMessage: fmt.Sprintf("waiting for the Gateway %s/%s of the tenant before the route %s attaches to it", gateway.Namespace, gateway.Name, classisServerName)}, "", nil
 	}
 	if err := resources.EnsureHTTPRouteRules(ctx, r.Client, tenant.Namespace, classisServerName, gateway, classisServerGatewayService, []string{classisServerHostname(tenant)}, classisServerRouteRules(tenant), &owner); err != nil {
-		return classisServerRoute{}, fmt.Errorf("apply HTTPRoute %s: %w", classisServerName, err)
+		return classisServerRoute{}, "RouteFailed", fmt.Errorf("apply HTTPRoute %s: %w", classisServerName, err)
 	}
-	return classisServerRoute{gateway: &gateway}, nil
+	return classisServerRoute{gateway: &gateway}, "", nil
 }
 
 // classisServerHostname is the hostname of the Agent plane on the Gateway of the

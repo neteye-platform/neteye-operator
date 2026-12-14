@@ -71,8 +71,9 @@ not select the Issuer.
 - The Gateway always has the HTTPS listener `tenant`, on the domain of the
   tenant `tenant-<tenant>.neteyelocal`, and one HTTPS listener for each service
   that the tenant enables, on the hostname of the service: `guacamole` while
-  the tenant enables Alyvix. Each listener accepts only the routes of the
-  tenant namespace. The Gateway has no HTTP listener.
+  the tenant enables Alyvix, and `classis` while the Classis Server runs. Each
+  listener accepts only the routes of the tenant namespace. The Gateway has no
+  HTTP listener.
 - Each listener has its own certificate (`neteye-gateway-<listener>`, Secret
   `neteye-gateway-<listener>-tls`), signed by the Issuer `neteye-tenant-ca`
   of the tenant namespace. That Issuer signs with the CA of the tenant: the
