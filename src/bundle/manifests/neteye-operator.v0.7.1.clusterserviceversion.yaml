@@ -471,9 +471,9 @@ spec:
                 - name: RELATED_IMAGE_GUACD_4_52
                   value: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
                 - name: RELATED_IMAGE_CLASSIS_SERVER_4_52
-                  value: ghcr.io/neteye-platform/classis-server:0.6.0@sha256:61be0fcb5e6978871b88c713643f98f982d01147d374b2c3dab658ad68f771fd
+                  value: ghcr.io/neteye-platform/classis-server:0.7.0@sha256:a0a8dc8ae89c8b0ea343568140713f1237b8c3126d6c76107e6b88a02e6e84d6
                 - name: RELATED_IMAGE_CLASSIS_PACKAGES_4_52
-                  value: ghcr.io/neteye-platform/classis-packages:0.6.0@sha256:db7dd4480c5d6ffc8815564d9f7f17c12941e233ba4c9517761619bdef9746e0
+                  value: ghcr.io/neteye-platform/classis-packages:0.7.0@sha256:304e2b56041b296b468e94b90748915a9c2bcc942070e57ce182c12ec6685968
                 - name: RELATED_IMAGE_VULNERABILITY_MANAGEMENT_4_52
                   value: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
                 image: ghcr.io/neteye-platform/neteye-operator:0.7.1
@@ -579,9 +579,9 @@ spec:
     name: neteye-guacamole-4-52
   - image: docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f
     name: neteye-guacd-4-52
-  - image: ghcr.io/neteye-platform/classis-server:0.6.0@sha256:61be0fcb5e6978871b88c713643f98f982d01147d374b2c3dab658ad68f771fd
+  - image: ghcr.io/neteye-platform/classis-server:0.7.0@sha256:a0a8dc8ae89c8b0ea343568140713f1237b8c3126d6c76107e6b88a02e6e84d6
     name: neteye-classis-server-4-52
-  - image: ghcr.io/neteye-platform/classis-packages:0.6.0@sha256:db7dd4480c5d6ffc8815564d9f7f17c12941e233ba4c9517761619bdef9746e0
+  - image: ghcr.io/neteye-platform/classis-packages:0.7.0@sha256:304e2b56041b296b468e94b90748915a9c2bcc942070e57ce182c12ec6685968
     name: neteye-classis-packages-4-52
   - image: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
     name: neteye-vulnerability-management-4-52
