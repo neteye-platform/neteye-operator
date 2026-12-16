@@ -65,7 +65,7 @@ const (
 	catalogName   = "operatorhubio"
 	// operatorVersion must match the Keycloak release in the neteye-keycloak
 	// image, which Keycloak requires for operator and server compatibility.
-	operatorVersion = "26.8.2"
+	operatorVersion = "26.8.3"
 )
 
 const (

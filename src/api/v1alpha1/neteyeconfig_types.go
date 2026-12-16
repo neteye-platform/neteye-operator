@@ -563,7 +563,7 @@ func (s *NetEyeGatewaySpec) EffectiveManaged() bool {
 // must also reach its release branch, since users upgrade from there.
 var netEyeVersionMap = map[string]NetEyeComponents{
 	"4.51": {
-		KeycloakImage:      "ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f",
+		KeycloakImage:      "ghcr.io/neteye-platform/neteye-keycloak:1.0.13@sha256:219ad4a8978f0e6e12f63c4456723188071db84b23d5a3ac7e928fab18c56033",
 		OTelCollectorImage: "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea",
 		EDOTGatewayImage:   "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161",
 		GuacamoleImage:     "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
@@ -572,7 +572,7 @@ var netEyeVersionMap = map[string]NetEyeComponents{
 	},
 	// The current NetEye line: Renovate updates only the images below.
 	"4.52": {
-		KeycloakImage:                "ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f",
+		KeycloakImage:                "ghcr.io/neteye-platform/neteye-keycloak:1.0.13@sha256:219ad4a8978f0e6e12f63c4456723188071db84b23d5a3ac7e928fab18c56033",
 		OTelCollectorImage:           "docker.io/otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea",
 		EDOTGatewayImage:             "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161",
 		GuacamoleImage:               "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
