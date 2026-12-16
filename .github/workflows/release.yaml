@@ -179,7 +179,7 @@ jobs:
         id: release-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.NETEYE_APP_ID }}
+          client-id: ${{ vars.NETEYE_APP_CLIENT_ID }}
           private-key: ${{ secrets.NETEYE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: neteye-operator
@@ -468,7 +468,7 @@ jobs:
         id: catalog-read-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.NETEYE_APP_ID }}
+          client-id: ${{ vars.NETEYE_APP_CLIENT_ID }}
           private-key: ${{ secrets.NETEYE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: neteye-catalog
@@ -553,7 +553,7 @@ jobs:
         id: catalog-write-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.NETEYE_APP_ID }}
+          client-id: ${{ vars.NETEYE_APP_CLIENT_ID }}
           private-key: ${{ secrets.NETEYE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: neteye-catalog
