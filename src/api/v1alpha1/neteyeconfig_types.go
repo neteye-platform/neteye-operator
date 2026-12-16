@@ -577,8 +577,8 @@ var netEyeVersionMap = map[string]NetEyeComponents{
 		EDOTGatewayImage:             "docker.elastic.co/elastic-agent/elastic-otel-collector:9.5.7@sha256:cf610854505d489d151c303fd67c5e740efa2819e84339f1d236db806f4c2161",
 		GuacamoleImage:               "docker.io/guacamole/guacamole:1.6.0@sha256:f344085e618bb05e22b964b0208dbd06d3468275bac70206f93805245e067b40",
 		GuacdImage:                   "docker.io/guacamole/guacd:1.6.0@sha256:8974eaa9ba32f713daf311e7cc8cd7e4cdfba1edea39eed75524e78ef4b08f4f",
-		ClassisServerImage:           "ghcr.io/neteye-platform/classis-server:0.6.0@sha256:61be0fcb5e6978871b88c713643f98f982d01147d374b2c3dab658ad68f771fd",
-		ClassisPackagesImage:         "ghcr.io/neteye-platform/classis-packages:0.6.0@sha256:db7dd4480c5d6ffc8815564d9f7f17c12941e233ba4c9517761619bdef9746e0",
+		ClassisServerImage:           "ghcr.io/neteye-platform/classis-server:0.7.0@sha256:a0a8dc8ae89c8b0ea343568140713f1237b8c3126d6c76107e6b88a02e6e84d6",
+		ClassisPackagesImage:         "ghcr.io/neteye-platform/classis-packages:0.7.0@sha256:304e2b56041b296b468e94b90748915a9c2bcc942070e57ce182c12ec6685968",
 		VulnerabilityManagementImage: "ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9",
 	},
 }
