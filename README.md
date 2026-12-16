@@ -533,11 +533,11 @@ reports the same pull request instead of opening a duplicate.
 
 Cross-repository pull requests use a GitHub App installed on
 `neteye-platform/neteye-catalog` with repository `Contents: Read and
-write` and `Pull requests: Read and write`. Configure its App ID as the
-organization variable `NETEYE_APP_ID` and its private key as the organization
-secret `NETEYE_APP_PRIVATE_KEY`, granting this repository access to both. The
-source repository's standard `GITHUB_TOKEN` cannot write to the catalog
-repository.
+write` and `Pull requests: Read and write`. Configure its client ID as the
+organization variable `NETEYE_APP_CLIENT_ID` and its private key as the
+organization secret `NETEYE_APP_PRIVATE_KEY`, granting this repository access
+to both. The source repository's standard `GITHUB_TOKEN` cannot write to the
+catalog repository.
 
 Protect the `v*` tag namespace so only release maintainers can create tags and
 tags cannot be updated or deleted. Protect `main` and `release/*` in this
