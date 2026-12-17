@@ -150,7 +150,7 @@ spec:
                       }
                       - {
                         name: RELATED_IMAGE_KEYCLOAK,
-                        value: ghcr.io/neteye-platform/neteye-keycloak:1.0.12@sha256:594ecf27bac684136daab1a6e6997adcd160a9734fab46f0573b9bf96fa7648f,
+                        value: ghcr.io/neteye-platform/neteye-keycloak:1.0.14@sha256:c306b196eb5eb2681e04068f924cd0a08b7cce7cb07d35aee079dba1cb4b8b0f,
                       }
                       - {
                         name: RELATED_IMAGE_OTEL_COLLECTOR,
