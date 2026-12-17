@@ -3,3 +3,9 @@ misconfigurations:
     paths:
       - "**/pg_test.yaml"
     statement: Test-only database using the official Docker Hub postgres image.
+  - id: DS-0026
+    paths:
+      - src/Dockerfile.bundle
+    statement: >-
+      OLM bundle image built FROM scratch: it only carries manifests and runs
+      no process to probe.
