@@ -14,9 +14,9 @@ metadata:
 spec:
   securityContext:
     runAsNonRoot: true
-    runAsUser: 999
-    runAsGroup: 999
-    fsGroup: 999
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
     seccompProfile:
       type: RuntimeDefault
   containers:
@@ -27,6 +27,13 @@ spec:
         readOnlyRootFilesystem: true
         capabilities:
           drop: [ALL]
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: "1"
+          memory: 1Gi
       env:
         - name: POSTGRES_USER
           value: test
