@@ -98,9 +98,13 @@ func TestEnsureNamespaceProxyWritesInternalExclusions(t *testing.T) {
 		t.Fatal(err)
 	}
 	noProxy := string(secret.Data["NO_PROXY"])
-	for _, want := range []string{"neteye-kc-service", "otel-edot-gateway", "identity.example.com", "elastic.example.com", ".example.org", ".svc"} {
+	for _, want := range []string{"neteye-kc-service", "otel-edot-gateway", "elastic.example.com", ".example.org", ".svc"} {
 		if !slices.Contains(strings.Split(noProxy, ","), want) {
 			t.Errorf("NO_PROXY %q has no %q", noProxy, want)
 		}
+	}
+	// The identity hostname is not excluded from the proxy unless the user adds it to spec.proxy.noProxy.
+	if slices.Contains(strings.Split(noProxy, ","), "identity.example.com") {
+		t.Errorf("NO_PROXY %q has the identity hostname", noProxy)
 	}
 }
