@@ -476,6 +476,8 @@ spec:
                   value: ghcr.io/neteye-platform/classis-packages:0.7.0@sha256:304e2b56041b296b468e94b90748915a9c2bcc942070e57ce182c12ec6685968
                 - name: RELATED_IMAGE_VULNERABILITY_MANAGEMENT_4_52
                   value: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
+                - name: RELATED_IMAGE_POSTGRESQL_4_52
+                  value: ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:3cf030e4f55fe5cc8f1ca8b8cd8ae0de8f6a3e532500a6d6e4c13131e99f559c
                 image: ghcr.io/neteye-platform/neteye-operator:0.7.4
                 imagePullPolicy: Always
                 name: manager
@@ -585,6 +587,8 @@ spec:
     name: neteye-classis-packages-4-52
   - image: ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9
     name: neteye-vulnerability-management-4-52
+  - image: ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:3cf030e4f55fe5cc8f1ca8b8cd8ae0de8f6a3e532500a6d6e4c13131e99f559c
+    name: neteye-postgresql-4-52
   version: 0.7.4
   webhookdefinitions:
   - admissionReviewVersions:

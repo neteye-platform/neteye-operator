@@ -39,6 +39,9 @@
   path: /spec/install/spec/deployments/0/spec/template/spec/containers/0/env/-
   value: {name: RELATED_IMAGE_VULNERABILITY_MANAGEMENT_4_52, value: "ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9"}
 - op: add
+  path: /spec/install/spec/deployments/0/spec/template/spec/containers/0/env/-
+  value: {name: RELATED_IMAGE_POSTGRESQL_4_52, value: "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:3cf030e4f55fe5cc8f1ca8b8cd8ae0de8f6a3e532500a6d6e4c13131e99f559c"}
+- op: add
   path: /spec/relatedImages
   value:
     - {name: neteye-keycloak-4-51, image: "ghcr.io/neteye-platform/neteye-keycloak:1.0.14@sha256:c306b196eb5eb2681e04068f924cd0a08b7cce7cb07d35aee079dba1cb4b8b0f"}
@@ -54,3 +57,4 @@
     - {name: neteye-classis-server-4-52, image: "ghcr.io/neteye-platform/classis-server:0.7.0@sha256:a0a8dc8ae89c8b0ea343568140713f1237b8c3126d6c76107e6b88a02e6e84d6"}
     - {name: neteye-classis-packages-4-52, image: "ghcr.io/neteye-platform/classis-packages:0.7.0@sha256:304e2b56041b296b468e94b90748915a9c2bcc942070e57ce182c12ec6685968"}
     - {name: neteye-vulnerability-management-4-52, image: "ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9"}
+    - {name: neteye-postgresql-4-52, image: "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:3cf030e4f55fe5cc8f1ca8b8cd8ae0de8f6a3e532500a6d6e4c13131e99f559c"}
