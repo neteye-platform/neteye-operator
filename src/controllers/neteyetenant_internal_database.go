@@ -1,0 +1,597 @@
+// SPDX-FileCopyrightText: 2026 Würth IT Italy S.r.l.
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+package controllers
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"slices"
+	"sort"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/util/retry"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	neteye "github.com/neteye-platform/neteye-operator/api/v1alpha1"
+	"github.com/neteye-platform/neteye-operator/internal/resources"
+)
+
+const (
+	// tenantDatabaseComponentID is the Internal database of the tenant: the
+	// CloudNativePG Cluster, and the databases and the roles of the services.
+	tenantDatabaseComponentID componentID = "database"
+
+	// internalDatabaseClusterName names the CloudNativePG Cluster of a tenant,
+	// in the namespace of the tenant.
+	internalDatabaseClusterName = "neteye-database"
+	// internalDatabaseServiceName is the Service of the primary: CloudNativePG
+	// names it after the Cluster, with the suffix -rw.
+	internalDatabaseServiceName = internalDatabaseClusterName + "-rw"
+	// internalDatabaseCASecretName is the Secret with the CA that signs the
+	// certificate of the server: CloudNativePG names it after the Cluster, with
+	// the suffix -ca.
+	internalDatabaseCASecretName = internalDatabaseClusterName + "-ca"
+	// internalDatabasePort is the port of the Service of the primary.
+	internalDatabasePort int32 = 5432
+	// internalDatabaseCAKey is the key of the CA in the Secret that
+	// CloudNativePG generates.
+	internalDatabaseCAKey = "ca.crt"
+
+	internalDatabaseUsernameKey = "username"
+	internalDatabasePasswordKey = "password"
+	// internalDatabasePasswordLength is the length of the generated password.
+	internalDatabasePasswordLength = 32
+
+	// internalDatabaseClusterLabel is the label that CloudNativePG puts on the
+	// pods of a Cluster.
+	internalDatabaseClusterLabel = "cnpg.io/cluster"
+	// internalDatabaseReloadLabel makes CloudNativePG read a Secret again when
+	// it changes, so that a password that someone replaces reaches the role.
+	internalDatabaseReloadLabel = "cnpg.io/reload"
+	// cnpgOperatorNamespace is where the installer puts CloudNativePG: it is a
+	// contract with neteye-setup. The operator of CloudNativePG, in this
+	// namespace, calls the instance manager of every pod.
+	cnpgOperatorNamespace = "cnpg-system"
+	// internalDatabaseStatusPort is the port of the instance manager.
+	internalDatabaseStatusPort int64 = 8000
+
+	// internalDatabaseManagedLabel marks what the operator made on the Internal
+	// database, so that it never takes over a Cluster of someone else.
+	internalDatabaseManagedLabel = "app.kubernetes.io/managed-by"
+	internalDatabaseManagedValue = "neteye-operator"
+
+	databaseDisabledReason = "ExternalDatabase"
+)
+
+var (
+	cnpgClusterGVK  = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"}
+	cnpgDatabaseGVK = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Database"}
+)
+
+// internalDatabaseService is a service of the tenant that has a database and a
+// role of its own on the Internal database.
+type internalDatabaseService struct {
+	// Name is the name of the service, which names the Secret of its role.
+	Name string
+	// Database is the database of the service, and the name of its role too.
+	Database string
+}
+
+// SecretName is the Secret with the credentials of the role of the service. It
+// has the type kubernetes.io/basic-auth, which the managed roles of
+// CloudNativePG read as they are.
+func (s internalDatabaseService) SecretName() string { return s.Name + "-db" }
+
+// ObjectName is the name of the Database resource of the service.
+func (s internalDatabaseService) ObjectName() string {
+	return internalDatabaseClusterName + "-" + strings.ReplaceAll(s.Database, "_", "-")
+}
+
+// internalDatabaseServices lists the services of the tenant that use its
+// database: the Classis Server, always, and vulnerability management while the
+// tenant enables it. The order is fixed, so that the Cluster does not change
+// from a pass to the next.
+func internalDatabaseServices(tenant *neteye.NetEyeTenant) []internalDatabaseService {
+	services := []internalDatabaseService{{Name: classisServerName, Database: tenant.Spec.EffectiveClassisServer().EffectiveDBName()}}
+	if tenant.Spec.VulnerabilityManagementEnabled() {
+		services = append(services, internalDatabaseService{Name: "vulnerability-management", Database: tenant.Spec.VulnerabilityManagement.EffectiveDBName()})
+	}
+	return services
+}
+
+// internalDatabaseCredentials are the Secret keys of the user name and of the
+// password of the role of a service on the Internal database.
+func internalDatabaseCredentials(service internalDatabaseService) (username, password neteye.NetEyeSecretKeySelector) {
+	return neteye.NetEyeSecretKeySelector{Name: service.SecretName(), Key: internalDatabaseUsernameKey},
+		neteye.NetEyeSecretKeySelector{Name: service.SecretName(), Key: internalDatabasePasswordKey}
+}
+
+// internalDatabaseEndpoint is where the services of the tenant reach the
+// Service of the primary of the Cluster, and the CA that CloudNativePG made for
+// it. The certificate of the server names the Service with its namespace.
+func internalDatabaseEndpoint(tenant *neteye.NetEyeTenant) tenantDatabaseEndpoint {
+	return tenantDatabaseEndpoint{
+		Host:     fmt.Sprintf("%s.%s.svc", internalDatabaseServiceName, tenant.Namespace),
+		Port:     internalDatabasePort,
+		CASecret: neteye.NetEyeSecretKeySelector{Name: internalDatabaseCASecretName, Key: internalDatabaseCAKey},
+	}
+}
+
+// internalDatabaseRuns reports whether the operator runs the database of the
+// tenant.
+func internalDatabaseRuns(tenant *neteye.NetEyeTenant) bool {
+	return tenant.Spec.EffectiveDatabaseType() == neteye.TenantDatabaseInternal
+}
+
+// cnpgNotInstalled reports whether err says that the cluster has no
+// CloudNativePG API: its CRDs are not installed.
+func cnpgNotInstalled(err error) bool {
+	return meta.IsNoMatchError(err) || discovery.IsGroupDiscoveryFailedError(err)
+}
+
+// cnpgInstalled reports whether the API server serves the Cluster and the
+// Database of CloudNativePG, which the manager must know before it watches
+// them.
+func cnpgInstalled(mgr ctrl.Manager) bool {
+	for _, gvk := range []schema.GroupVersionKind{cnpgClusterGVK, cnpgDatabaseGVK} {
+		if _, err := mgr.GetRESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// internalDatabaseHBA admits each service to its own database over TLS with its
+// password, and refuses every other connection over the network. CloudNativePG
+// puts the rules after its fixed ones (the local access, and the replication of
+// the instances) and before its own catch-all, which the last rule makes
+// unreachable. Without them every role can reach every database of the
+// Cluster.
+func internalDatabaseHBA(services []internalDatabaseService) []any {
+	rules := make([]any, 0, len(services)+1)
+	for _, service := range services {
+		rules = append(rules, fmt.Sprintf("hostssl %s %s all scram-sha-256", service.Database, service.Database))
+	}
+	return append(rules, "host all all all reject")
+}
+
+func internalDatabaseRoles(services []internalDatabaseService) []any {
+	roles := make([]any, 0, len(services))
+	for _, service := range services {
+		roles = append(roles, map[string]any{
+			"name":           service.Database,
+			"comment":        "Role of the " + service.Name + " service of the tenant, created by the NetEye operator",
+			"ensure":         "present",
+			"login":          true,
+			"passwordSecret": map[string]any{"name": service.SecretName()},
+		})
+	}
+	return roles
+}
+
+// internalDatabaseClusterSpec is the part of the spec of the Cluster that the
+// operator owns: one instance, a volume of the default StorageClass, the image
+// of PostgreSQL, the pg_hba rules and a managed role for each service. The rest
+// of the spec is what CloudNativePG defaulted. The image is empty on a NetEye
+// line that does not ship one, and then CloudNativePG uses its own.
+func internalDatabaseClusterSpec(tenant *neteye.NetEyeTenant, image string, services []internalDatabaseService) map[string]any {
+	size := tenant.Spec.EffectiveInternalDatabase().EffectiveStorageSize()
+	spec := map[string]any{
+		"instances":             int64(1),
+		"enableSuperuserAccess": false,
+		"storage":               map[string]any{"size": size.String()},
+		"postgresql":            map[string]any{"pg_hba": internalDatabaseHBA(services)},
+		"managed":               map[string]any{"roles": internalDatabaseRoles(services)},
+	}
+	if image != "" {
+		spec["imageName"] = image
+	}
+	return spec
+}
+
+// internalDatabaseObjectSpec is the spec of the Database that makes
+// CloudNativePG create the database of a service, owned by the role of the
+// service. The database stays when the resource goes (the reclaim policy is
+// retain).
+func internalDatabaseObjectSpec(service internalDatabaseService) map[string]any {
+	return map[string]any{
+		"cluster":               map[string]any{"name": internalDatabaseClusterName},
+		"name":                  service.Database,
+		"owner":                 service.Database,
+		"ensure":                "present",
+		"databaseReclaimPolicy": "retain",
+	}
+}
+
+// internalDatabaseNetworkPolicySpec opens, over the default deny of the tenant,
+// what the pod of the PostgreSQL needs. Ingress: the port of PostgreSQL to the
+// pods of the namespace, which are the services of the tenant, and the ports of
+// PostgreSQL and of the instance manager to the namespace of CloudNativePG,
+// whose operator reads the state of the instance. Egress: DNS, and the
+// Kubernetes API, which the instance manager calls and which a native policy
+// cannot name, so the rule is open to any destination on its ports, as in the
+// other policies of the tenant.
+func internalDatabaseNetworkPolicySpec() map[string]any {
+	return map[string]any{
+		"podSelector": podSelector(map[string]string{internalDatabaseClusterLabel: internalDatabaseClusterName}),
+		"policyTypes": []any{"Ingress", "Egress"},
+		"ingress": []any{
+			map[string]any{
+				"from":  []any{map[string]any{"podSelector": map[string]any{}}},
+				"ports": resources.NetworkPolicyPorts("TCP", int64(internalDatabasePort)),
+			},
+			map[string]any{
+				"from":  []any{map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": cnpgOperatorNamespace}}}},
+				"ports": resources.NetworkPolicyPorts("TCP", int64(internalDatabasePort), internalDatabaseStatusPort),
+			},
+		},
+		"egress": []any{
+			resources.DNSEgressRule(),
+			anyPeerPorts(resources.NetworkPolicyPorts("TCP", 443, 6443)),
+		},
+	}
+}
+
+// databaseComponents returns the lifecycle node and the operation of the
+// database. Every tenant has them, so that the services need no new node when
+// the type of the database changes. The database waits for the namespace only
+// while it runs.
+func (r *NetEyeTenantReconciler) databaseComponents(ctx context.Context, tenant *neteye.NetEyeTenant) (lifecycleNode, componentOperation) {
+	node := lifecycleNode{ID: tenantDatabaseComponentID}
+	if internalDatabaseRuns(tenant) {
+		node.Dependencies = []componentID{tenantNamespaceComponentID}
+	}
+	return node, func() (componentResult, error) { return r.reconcileInternalDatabase(ctx, tenant) }
+}
+
+// reconcileInternalDatabase keeps the Cluster, the databases, the roles and
+// their Secrets, and reports whether the database is ready for the services.
+// On a database of type External it does nothing, and leaves what it created
+// while the type was Internal: the records are the property of the tenant.
+//
+// The Cluster and the Databases have no owner reference to the tenant, and the
+// Secrets of the roles have none either, so that the records survive the
+// deletion of the tenant resource: CloudNativePG gives the owner reference of
+// the Cluster to its volumes, so a Cluster that the garbage collector deletes
+// takes them with it. They stay in the namespace, which is kept too, and a
+// tenant that is created again with the same name takes them over.
+func (r *NetEyeTenantReconciler) reconcileInternalDatabase(ctx context.Context, tenant *neteye.NetEyeTenant) (componentResult, error) {
+	id := tenantDatabaseComponentID
+	if !internalDatabaseRuns(tenant) {
+		return readyResult(id, databaseDisabledReason, "The database of the tenant is of type External: the operator runs no database")
+	}
+	images, err := tenantImages(tenant)
+	if err != nil {
+		return degradedResult(id, "ImagesUnresolved", err.Error(), r.failureRequeue(), err)
+	}
+	owner := resources.OwnerReference(neteye.GroupVersion.String(), "NetEyeTenant", tenant)
+	services := internalDatabaseServices(tenant)
+	for _, service := range services {
+		if err := r.ensureInternalDatabaseSecret(ctx, tenant.Namespace, service); err != nil {
+			return degradedResult(id, "SecretFailed", err.Error(), r.failureRequeue(), err)
+		}
+	}
+	if err := resources.EnsureNetworkPolicy(ctx, r.Client, tenant.Namespace, internalDatabaseClusterName, internalDatabaseNetworkPolicySpec(), owner); err != nil {
+		return degradedResult(id, "NetworkPolicyFailed", err.Error(), r.failureRequeue(), err)
+	}
+	if err := r.ensureInternalDatabaseCluster(ctx, tenant.Namespace, internalDatabaseClusterSpec(tenant, images.PostgreSQLImage, services)); err != nil {
+		if cnpgNotInstalled(err) {
+			message := "CloudNativePG is not installed in the cluster: the Internal database needs its CRDs (clusters.postgresql.cnpg.io), which the installer installs before the operator"
+			return degradedResult(id, "CloudNativePGNotInstalled", message, r.failureRequeue(), err)
+		}
+		return degradedResult(id, "ClusterFailed", err.Error(), r.failureRequeue(), err)
+	}
+	for _, service := range services {
+		if err := r.ensureInternalDatabaseObject(ctx, tenant.Namespace, service); err != nil {
+			return degradedResult(id, "DatabaseFailed", err.Error(), r.failureRequeue(), err)
+		}
+	}
+	return r.internalDatabaseResult(ctx, tenant, services)
+}
+
+// ensureInternalDatabaseSecret creates the Secret with the credentials of the
+// role of a service, with a random password. Like the administrator of the
+// Classis Server, it is created once and never overwritten or rotated: the
+// role takes the password it holds. A Secret that exists without the keys, or
+// for another role, is an error and is not repaired: CloudNativePG refuses a
+// Secret whose user name is not the role, and replacing the password would cut
+// the service off.
+func (r *NetEyeTenantReconciler) ensureInternalDatabaseSecret(ctx context.Context, namespace string, service internalDatabaseService) error {
+	existing, err := r.getSecretIfPresent(ctx, namespace, service.SecretName())
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		if len(existing.Data[internalDatabaseUsernameKey]) == 0 || len(existing.Data[internalDatabasePasswordKey]) == 0 {
+			return fmt.Errorf("the Secret %q has no %q or %q key: delete it to have it generated again", service.SecretName(), internalDatabaseUsernameKey, internalDatabasePasswordKey)
+		}
+		if role := string(existing.Data[internalDatabaseUsernameKey]); role != service.Database {
+			return fmt.Errorf("the Secret %q holds the password of the role %q, and the database of the service is %q: set dbName back to %q, or delete the Secret to have the role %q made with a new password", service.SecretName(), role, service.Database, role, service.Database)
+		}
+		if existing.Labels[internalDatabaseReloadLabel] == "true" {
+			return nil
+		}
+		patch := client.MergeFrom(existing.DeepCopy())
+		if existing.Labels == nil {
+			existing.Labels = map[string]string{}
+		}
+		existing.Labels[internalDatabaseReloadLabel] = "true"
+		if err := r.Patch(ctx, existing, patch); err != nil {
+			return fmt.Errorf("label the Secret %q: %w", service.SecretName(), err)
+		}
+		return nil
+	}
+	password, err := randomPassword(internalDatabasePasswordLength)
+	if err != nil {
+		return err
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: service.SecretName(), Namespace: namespace, Labels: map[string]string{
+			internalDatabaseManagedLabel: internalDatabaseManagedValue,
+			// The operator never changes the password, but whoever replaces it
+			// must reach the role without a restart of the instance.
+			internalDatabaseReloadLabel: "true",
+		}},
+		Type: corev1.SecretTypeBasicAuth,
+		Data: map[string][]byte{internalDatabaseUsernameKey: []byte(service.Database), internalDatabasePasswordKey: []byte(password)},
+	}
+	if err := r.Create(ctx, secret); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create the Secret %q: %w", service.SecretName(), err)
+	}
+	ctrl.LoggerFrom(ctx).Info("generated the credentials of a service on the Internal database", "secret", service.SecretName(), "namespace", namespace)
+	return nil
+}
+
+// ensureInternalDatabaseCluster creates the Cluster, or brings the fields that
+// the operator owns to the desired state: the instances, the access of the
+// superuser, the volume, the image, the pg_hba rules and its managed roles. The
+// rest of the spec is what CloudNativePG defaulted, or what someone set on
+// purpose. A role that is not a service of the tenant any more, a module that
+// was disabled, stays: its database stays too.
+func (r *NetEyeTenantReconciler) ensureInternalDatabaseCluster(ctx context.Context, namespace string, desired map[string]any) error {
+	return r.ensureInternalDatabaseObjectOf(ctx, cnpgClusterGVK, namespace, internalDatabaseClusterName, desired, func(live map[string]any) bool {
+		changed := false
+		for _, path := range [][]string{{"instances"}, {"enableSuperuserAccess"}, {"storage", "size"}, {"imageName"}, {"postgresql", "pg_hba"}} {
+			want, found, _ := unstructured.NestedFieldNoCopy(desired, path...)
+			if !found {
+				continue
+			}
+			if current, found, _ := unstructured.NestedFieldNoCopy(live, path...); found && reflect.DeepEqual(current, want) {
+				continue
+			}
+			_ = unstructured.SetNestedField(live, runtimeCopyValue(want), path...)
+			changed = true
+		}
+		wantRoles, _, _ := unstructured.NestedSlice(desired, "managed", "roles")
+		liveRoles, _, _ := unstructured.NestedSlice(live, "managed", "roles")
+		if roles, rolesChanged := mergeManagedRoles(liveRoles, wantRoles); rolesChanged {
+			_ = unstructured.SetNestedSlice(live, roles, "managed", "roles")
+			changed = true
+		}
+		return changed
+	})
+}
+
+// mergeManagedRoles returns the roles of the live Cluster with the desired
+// ones brought in: a role that the desired ones name takes their fields and
+// keeps the ones that CloudNativePG defaulted, and a role that they do not name
+// stays. The roles are in the order of their names. It also tells whether
+// anything changed.
+func mergeManagedRoles(live, desired []any) ([]any, bool) {
+	byName := map[string]map[string]any{}
+	liveNames := make([]string, 0, len(live))
+	for _, item := range live {
+		role, _ := item.(map[string]any)
+		name, _ := role["name"].(string)
+		byName[name] = role
+		liveNames = append(liveNames, name)
+	}
+	changed := false
+	for _, item := range desired {
+		want := item.(map[string]any)
+		name := want["name"].(string)
+		role, found := byName[name]
+		if !found {
+			role = map[string]any{}
+			changed = true
+		}
+		for key, value := range want {
+			if current, exists := role[key]; !exists || !reflect.DeepEqual(current, value) {
+				role[key] = runtimeCopyValue(value)
+				changed = true
+			}
+		}
+		byName[name] = role
+	}
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if !slices.Equal(names, liveNames) {
+		changed = true
+	}
+	merged := make([]any, 0, len(names))
+	for _, name := range names {
+		merged = append(merged, byName[name])
+	}
+	return merged, changed
+}
+
+// ensureInternalDatabaseObject creates the Database of a service. Its spec is
+// immutable but for the ensure and the reclaim policy, and the name of the
+// object follows the name of the database, so an existing object is never
+// rewritten beyond those.
+func (r *NetEyeTenantReconciler) ensureInternalDatabaseObject(ctx context.Context, namespace string, service internalDatabaseService) error {
+	desired := internalDatabaseObjectSpec(service)
+	return r.ensureInternalDatabaseObjectOf(ctx, cnpgDatabaseGVK, namespace, service.ObjectName(), desired, func(live map[string]any) bool {
+		changed := false
+		for _, key := range []string{"ensure", "databaseReclaimPolicy"} {
+			if current, _ := live[key].(string); current != desired[key] {
+				live[key] = desired[key]
+				changed = true
+			}
+		}
+		return changed
+	})
+}
+
+// ensureInternalDatabaseObjectOf creates an object of CloudNativePG with the
+// spec, or lets update bring the spec of the live one to the desired state: it
+// returns whether it changed it. It marks what it creates, and refuses an
+// object of that name that it did not create, which it would otherwise take
+// over.
+func (r *NetEyeTenantReconciler) ensureInternalDatabaseObjectOf(ctx context.Context, gvk schema.GroupVersionKind, namespace, name string, spec map[string]any, update func(live map[string]any) bool) error {
+	key := types.NamespacedName{Namespace: namespace, Name: name}
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(gvk)
+		err := r.Get(ctx, key, live)
+		switch {
+		case apierrors.IsNotFound(err):
+			created := &unstructured.Unstructured{Object: map[string]any{}}
+			created.SetGroupVersionKind(gvk)
+			created.SetNamespace(namespace)
+			created.SetName(name)
+			created.SetLabels(map[string]string{internalDatabaseManagedLabel: internalDatabaseManagedValue})
+			if err := unstructured.SetNestedMap(created.Object, (&unstructured.Unstructured{Object: spec}).DeepCopy().Object, "spec"); err != nil {
+				return err
+			}
+			if err := r.Create(ctx, created); err != nil {
+				return fmt.Errorf("create the %s %s: %w", gvk.Kind, name, err)
+			}
+			return nil
+		case err != nil:
+			if cnpgNotInstalled(err) {
+				return err
+			}
+			return fmt.Errorf("read the %s %s: %w", gvk.Kind, name, err)
+		}
+		if live.GetLabels()[internalDatabaseManagedLabel] != internalDatabaseManagedValue {
+			return fmt.Errorf("the %s %s/%s exists and was not made by the operator: delete it or move it away", gvk.Kind, namespace, name)
+		}
+		liveSpec, _, _ := unstructured.NestedMap(live.Object, "spec")
+		if liveSpec == nil {
+			liveSpec = map[string]any{}
+		}
+		if !update(liveSpec) {
+			return nil
+		}
+		if err := unstructured.SetNestedMap(live.Object, liveSpec, "spec"); err != nil {
+			return err
+		}
+		if err := r.Update(ctx, live); err != nil {
+			if apierrors.IsConflict(err) {
+				return err
+			}
+			return fmt.Errorf("update the %s %s: %w", gvk.Kind, name, err)
+		}
+		return nil
+	})
+}
+
+// runtimeCopyValue returns a deep copy of a JSON value.
+func runtimeCopyValue(value any) any {
+	return (&unstructured.Unstructured{Object: map[string]any{"v": value}}).DeepCopy().Object["v"]
+}
+
+// internalDatabaseResult says whether the database can serve the services: the
+// Cluster is ready, its CA exists, each role is reconciled and each database is
+// applied. A role that cannot be reconciled is a failure, since it needs a
+// person; the rest is waiting.
+func (r *NetEyeTenantReconciler) internalDatabaseResult(ctx context.Context, tenant *neteye.NetEyeTenant, services []internalDatabaseService) (componentResult, error) {
+	id := tenantDatabaseComponentID
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(cnpgClusterGVK)
+	if err := r.Get(ctx, types.NamespacedName{Namespace: tenant.Namespace, Name: internalDatabaseClusterName}, cluster); err != nil {
+		if apierrors.IsNotFound(err) {
+			return progressingResult(id, "WaitingForCluster", "waiting for the Cluster of the database to appear", r.progressingRequeue())
+		}
+		return degradedResult(id, "ClusterFailed", err.Error(), r.failureRequeue(), err)
+	}
+	if !clusterReady(cluster) {
+		phase, _, _ := unstructured.NestedString(cluster.Object, "status", "phase")
+		if phase == "" {
+			phase = "no state yet"
+		}
+		return progressingResult(id, "WaitingForCluster", fmt.Sprintf("waiting for the Cluster %s to be ready: %s", internalDatabaseClusterName, phase), r.progressingRequeue())
+	}
+	endpoint := internalDatabaseEndpoint(tenant)
+	ca, err := r.getSecretIfPresent(ctx, tenant.Namespace, endpoint.CASecret.Name)
+	if err != nil {
+		return degradedResult(id, "SecretCheckFailed", err.Error(), r.failureRequeue(), err)
+	}
+	if ca == nil || len(ca.Data[endpoint.CASecret.Key]) == 0 {
+		return progressingResult(id, "WaitingForCA", fmt.Sprintf("waiting for the Secret %s with the CA of the Cluster", endpoint.CASecret.Name), r.progressingRequeue())
+	}
+	reconciled, _, _ := unstructured.NestedStringSlice(cluster.Object, "status", "managedRolesStatus", "byStatus", "reconciled")
+	cannot, _, _ := unstructured.NestedMap(cluster.Object, "status", "managedRolesStatus", "cannotReconcile")
+	var waiting []string
+	for _, service := range services {
+		if failures, _ := cannot[service.Database].([]any); len(failures) > 0 {
+			reasons := make([]string, 0, len(failures))
+			for _, failure := range failures {
+				reasons = append(reasons, fmt.Sprint(failure))
+			}
+			message := fmt.Sprintf("the role %s cannot be reconciled: %s", service.Database, strings.Join(reasons, "; "))
+			return degradedResult(id, "RoleFailed", message, r.failureRequeue(), fmt.Errorf("%s", message))
+		}
+		if !slices.Contains(reconciled, service.Database) {
+			waiting = append(waiting, "role "+service.Database)
+		}
+		database := &unstructured.Unstructured{}
+		database.SetGroupVersionKind(cnpgDatabaseGVK)
+		if err := r.Get(ctx, types.NamespacedName{Namespace: tenant.Namespace, Name: service.ObjectName()}, database); err != nil {
+			if apierrors.IsNotFound(err) {
+				waiting = append(waiting, "database "+service.Database)
+				continue
+			}
+			return degradedResult(id, "DatabaseFailed", err.Error(), r.failureRequeue(), err)
+		}
+		if applied, found, _ := unstructured.NestedBool(database.Object, "status", "applied"); !found || !applied {
+			entry := "database " + service.Database
+			if message, _, _ := unstructured.NestedString(database.Object, "status", "message"); found && message != "" {
+				entry += " (" + message + ")"
+			}
+			waiting = append(waiting, entry)
+		}
+	}
+	if len(waiting) > 0 {
+		return progressingResult(id, "WaitingForDatabases", "waiting for CloudNativePG to create: "+strings.Join(waiting, ", "), r.progressingRequeue())
+	}
+	return readyResult(id, "ClusterReady", fmt.Sprintf("The database of the tenant is ready on %s:%d", endpoint.Host, endpoint.Port))
+}
+
+// clusterReady reports whether CloudNativePG says that the Cluster is ready.
+func clusterReady(cluster *unstructured.Unstructured) bool {
+	conditions, _, _ := unstructured.NestedSlice(cluster.Object, "status", "conditions")
+	for _, item := range conditions {
+		condition, _ := item.(map[string]any)
+		if condition["type"] == "Ready" {
+			return condition["status"] == string(metav1.ConditionTrue)
+		}
+	}
+	return false
+}
+
+// tenantForInternalDatabaseObject maps a Cluster or a Database that the
+// operator made to the tenant of its namespace, whose name is the namespace.
+// The objects have no owner reference, so the controller cannot use Owns.
+func tenantForInternalDatabaseObject(_ context.Context, object client.Object) []reconcile.Request {
+	if object.GetLabels()[internalDatabaseManagedLabel] != internalDatabaseManagedValue {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: object.GetNamespace(), Name: object.GetNamespace()}}}
+}

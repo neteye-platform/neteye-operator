@@ -240,6 +240,17 @@ spec:
           - update
           - watch
         - apiGroups:
+          - postgresql.cnpg.io
+          resources:
+          - clusters
+          - databases
+          verbs:
+          - create
+          - get
+          - list
+          - update
+          - watch
+        - apiGroups:
           - networking.k8s.io
           resources:
           - networkpolicies

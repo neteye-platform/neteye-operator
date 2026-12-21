@@ -5,6 +5,7 @@ package v1alpha1
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 
@@ -208,5 +209,46 @@ func TestTenantExternalDatabaseEffectivePort(t *testing.T) {
 	}
 	if got := (&TenantExternalDatabaseSpec{Port: 6432}).EffectivePort(); got != 6432 {
 		t.Errorf("set port = %d, want 6432", got)
+	}
+}
+
+// The defaults that EffectiveClassisServer gives a tenant without
+// spec.classisServer are those of the CRD, which the API server applies to one
+// with it.
+func TestEffectiveClassisServerHasTheDefaultsOfTheCRD(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", "bases", "neteye.cloud_neteyetenants.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd struct {
+		Spec struct {
+			Versions []struct {
+				Schema struct {
+					OpenAPIV3Schema struct {
+						Properties struct {
+							Spec struct {
+								Properties struct {
+									ClassisServer struct {
+										Properties map[string]struct {
+											Default any `json:"default"`
+										} `json:"properties"`
+									} `json:"classisServer"`
+								} `json:"properties"`
+							} `json:"spec"`
+						} `json:"properties"`
+					} `json:"openAPIV3Schema"`
+				} `json:"schema"`
+			} `json:"versions"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(data, &crd); err != nil {
+		t.Fatal(err)
+	}
+	properties := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties.Spec.Properties.ClassisServer.Properties
+	server := (&NetEyeTenantSpec{}).EffectiveClassisServer()
+	for field, got := range map[string]string{"basePath": server.BasePath, "logLevel": server.LogLevel, "logFormat": server.LogFormat} {
+		if want := properties[field].Default; want != got {
+			t.Errorf("%s: EffectiveClassisServer gives %q, the CRD defaults to %v", field, got, want)
+		}
 	}
 }

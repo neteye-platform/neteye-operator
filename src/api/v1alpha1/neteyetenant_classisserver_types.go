@@ -11,6 +11,10 @@ const (
 	// nodes publishes the Agent plane of the Classis Server, as it publishes
 	// Keycloak under /auth.
 	DefaultClassisServerBasePath = "/classis"
+	// DefaultClassisServerLogLevel and DefaultClassisServerLogFormat are the
+	// defaults of logLevel and logFormat. A test compares them with the CRD.
+	DefaultClassisServerLogLevel  = "info"
+	DefaultClassisServerLogFormat = "json"
 )
 
 // NetEyeClassisServerSpec holds the settings of the Classis Server of a
@@ -116,4 +120,14 @@ func (s *NetEyeClassisServerSpec) EffectiveDBName() string {
 		return DefaultClassisServerDBName
 	}
 	return s.DBConnection.DBName
+}
+
+// EffectiveClassisServer returns the settings of the Classis Server of the
+// tenant, with the defaults of the CRD when spec.classisServer is unset, which
+// a tenant with a database of type Internal may leave.
+func (s *NetEyeTenantSpec) EffectiveClassisServer() *NetEyeClassisServerSpec {
+	if s != nil && s.ClassisServer != nil {
+		return s.ClassisServer
+	}
+	return &NetEyeClassisServerSpec{BasePath: DefaultClassisServerBasePath, LogLevel: DefaultClassisServerLogLevel, LogFormat: DefaultClassisServerLogFormat}
 }

@@ -15,4 +15,5 @@ rules:
       src/config/crd/bases/
       src/config/manifests/bases/
       src/config/manifests/kustomization.yaml
+      src/controllers/testdata/cnpg/
   document-start: disable

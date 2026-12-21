@@ -97,7 +97,7 @@ func randomPassword(length int) (string, error) {
 // (the users file holds a hash, not the password): it is an error that names
 // the Secret to delete.
 func (r *NetEyeTenantReconciler) ensureGeneratedAdminSecrets(ctx context.Context, tenant *neteye.NetEyeTenant) error {
-	spec := tenant.Spec.ClassisServer
+	spec := tenant.Spec.EffectiveClassisServer()
 	if spec.AdminUsersSecretName != "" {
 		return nil
 	}

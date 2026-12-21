@@ -58,6 +58,22 @@ func startEnvtest(t *testing.T) (client.Client, *runtime.Scheme) {
 // configuration, for example to act as another user.
 func startEnvtestWithConfig(t *testing.T) (client.Client, *runtime.Scheme, *rest.Config) {
 	t.Helper()
+	return startEnvtestWithCloudNativePG(t, true)
+}
+
+// cnpgCRDPaths are the CRDs of the Cluster and of the Database of
+// CloudNativePG 1.31.0, the release that the installer installs, as the
+// project publishes them (config/crd/bases of its repository). They are the
+// real ones, so the API server checks the objects of the operator against their
+// schema. Update them with the release of the installer.
+func cnpgCRDPaths() []string {
+	return []string{filepath.Join("testdata", "cnpg", "postgresql.cnpg.io_clusters.yaml"), filepath.Join("testdata", "cnpg", "postgresql.cnpg.io_databases.yaml")}
+}
+
+// startEnvtestWithCloudNativePG is startEnvtestWithConfig on an API server that
+// has the CRDs of CloudNativePG only when installed is true.
+func startEnvtestWithCloudNativePG(t *testing.T, installed bool) (client.Client, *runtime.Scheme, *rest.Config) {
+	t.Helper()
 
 	s := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(s); err != nil {
@@ -83,6 +99,9 @@ func startEnvtestWithConfig(t *testing.T) (client.Client, *runtime.Scheme, *rest
 	}
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("envtest binaries not available (run 'make envtest' / set KUBEBUILDER_ASSETS)")
+	}
+	if installed {
+		env.CRDInstallOptions.Paths = append(env.CRDInstallOptions.Paths, cnpgCRDPaths()...)
 	}
 	cfg, err := env.Start()
 	t.Cleanup(func() { _ = env.Stop() })

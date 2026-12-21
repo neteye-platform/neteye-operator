@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -122,6 +123,7 @@ type NetEyeTenantReconciler struct {
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups=postgresql.cnpg.io,resources=clusters;databases,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways,verbs=get;list;watch;create;update;delete
@@ -218,7 +220,8 @@ func (r *NetEyeTenantReconciler) reconcileTenant(ctx context.Context, tenant *ne
 	}
 
 	classisNodes, classisOperations := r.classisServerComponents(ctx, tenant)
-	graph, err := newLifecycleGraph(append(tenantLifecycleNodes(tenant), classisNodes...))
+	databaseNode, databaseOperation := r.databaseComponents(ctx, tenant)
+	graph, err := newLifecycleGraph(append(append(tenantLifecycleNodes(tenant), databaseNode), classisNodes...))
 	if err != nil {
 		setTenantPhase(tenant, neteye.PhaseFailed, err.Error())
 		return ctrl.Result{}, fmt.Errorf("construct tenant component lifecycle graph: %w", err)
@@ -227,6 +230,7 @@ func (r *NetEyeTenantReconciler) reconcileTenant(ctx context.Context, tenant *ne
 		tenantNamespaceComponentID: func() (componentResult, error) { return r.reconcileNamespace(ctx, tenant) },
 		tenantGatewayComponentID:   func() (componentResult, error) { return r.reconcileGateway(ctx, tenant) },
 		tenantAlyvixRDPComponentID: func() (componentResult, error) { return r.reconcileAlyvixRDP(ctx, tenant) },
+		tenantDatabaseComponentID:  databaseOperation,
 		tenantVulnerabilityManagementComponentID: func() (componentResult, error) {
 			return r.reconcileVulnerabilityManagement(ctx, tenant)
 		},
@@ -310,9 +314,11 @@ func tenantLifecycleNodes(tenant *neteye.NetEyeTenant) []lifecycleNode {
 	}
 	// Like the RDP access, the vulnerability management service waits for the
 	// namespace only while it is enabled, so that its removal never waits.
+	// It also waits for the database of the tenant, which is ready at once
+	// when the database is External.
 	vulnerabilityManagement := lifecycleNode{ID: tenantVulnerabilityManagementComponentID}
 	if tenant.Spec.VulnerabilityManagementEnabled() {
-		vulnerabilityManagement.Dependencies = []componentID{tenantNamespaceComponentID}
+		vulnerabilityManagement.Dependencies = []componentID{tenantNamespaceComponentID, tenantDatabaseComponentID}
 	}
 	return []lifecycleNode{
 		{ID: tenantNamespaceComponentID},
@@ -327,7 +333,7 @@ func tenantLifecycleNodes(tenant *neteye.NetEyeTenant) []lifecycleNode {
 func tenantServices(tenant *neteye.NetEyeTenant) map[string]bool {
 	return map[string]bool{
 		alyvix.ServiceName:                  tenant.Spec.AlyvixEnabled(),
-		classisServerGatewayService:         classisServerRuns(tenant),
+		classisServerGatewayService:         true,
 		vulnerabilitymanagement.ServiceName: tenant.Spec.VulnerabilityManagementEnabled(),
 	}
 }
@@ -517,15 +523,7 @@ func (r *NetEyeTenantReconciler) reconcileVulnerabilityManagement(ctx context.Co
 		if err := r.VulnerabilityManagementComponent.Delete(ctx, tenant.Namespace, owner); err != nil {
 			return degradedResult(id, "DeleteFailed", fmt.Sprintf("failed to remove the vulnerability management service: %v", err), r.failureRequeue(), err)
 		}
-		message := "The vulnerability management feature module is not enabled for the tenant"
-		// TEMPORARY(vm-internal-database) BEGIN: say why a module that the
-		// tenant enables does not run. Remove this block with the Internal
-		// database; see api/v1alpha1/neteyetenant_vulnerability_management_internal_database.go.
-		if tenant.Spec.VulnerabilityManagementIgnoredForInternalDatabase() {
-			message = "The tenant enables the vulnerability management feature module, but its database is of type Internal, which the operator does not deploy yet: the module is treated as disabled until the database is of type External"
-		}
-		// TEMPORARY(vm-internal-database) END
-		return readyResult(id, vulnerabilityManagementDisabledReason, message)
+		return readyResult(id, vulnerabilityManagementDisabledReason, "The vulnerability management feature module is not enabled for the tenant")
 	}
 	ne, err := r.netEye(ctx)
 	if err != nil {
@@ -574,25 +572,26 @@ func (r *NetEyeTenantReconciler) reconcileVulnerabilityManagement(ctx context.Co
 }
 
 // vulnerabilityManagementDatabase is the PostgreSQL of the tenant as the module
-// needs it; it is empty while the tenant has none.
+// needs it: the endpoint of the Internal or of the External database, with the
+// credentials of the role that the operator made for the module on an Internal
+// one.
 func vulnerabilityManagementDatabase(tenant *neteye.NetEyeTenant) vulnerabilitymanagement.Database {
-	database := tenant.Spec.Database
-	if database == nil || database.External == nil {
-		return vulnerabilitymanagement.Database{}
+	endpoint := tenantDatabaseEndpointOf(tenant)
+	database := vulnerabilitymanagement.Database{Host: endpoint.Host, Port: endpoint.Port, CASecret: endpoint.CASecret}
+	if internalDatabaseRuns(tenant) {
+		service := internalDatabaseService{Name: "vulnerability-management", Database: tenant.Spec.VulnerabilityManagement.EffectiveDBName()}
+		database.Username, database.Password = internalDatabaseCredentials(service)
 	}
-	external := database.External
-	return vulnerabilitymanagement.Database{Host: external.Host, Port: external.EffectivePort(), CASecret: external.CASecret}
+	return database
 }
 
 // vulnerabilityManagementDatabaseProblem tells what the module misses of the
-// database of the tenant, or is empty when the database is usable. The webhook
-// refuses both cases; this reports a tenant that bypassed it.
+// database of the tenant, or is empty when the database is usable. Only an
+// External database can miss something: its member. The webhook refuses it;
+// this reports a tenant that bypassed it.
 func vulnerabilityManagementDatabaseProblem(tenant *neteye.NetEyeTenant) string {
-	switch {
-	case tenant.Spec.Database == nil:
-		return "the module needs the database of the tenant: spec.database is not set"
-	case tenant.Spec.Database.External == nil:
-		return fmt.Sprintf("the module needs an External database: spec.database.external is not set (type %q)", tenant.Spec.Database.Type)
+	if !internalDatabaseRuns(tenant) && (tenant.Spec.Database == nil || tenant.Spec.Database.External == nil) {
+		return fmt.Sprintf("the module needs an External database: spec.database.external is not set (type %q)", tenant.Spec.EffectiveDatabaseType())
 	}
 	return ""
 }
@@ -756,6 +755,7 @@ func unknownTenantServicesStatus() neteye.NetEyeTenantServicesStatus {
 		Gateway: &neteye.NetEyeServiceStatus{Status: neteye.ServiceStateUnknown},
 		Alyvix:  &neteye.NetEyeAlyvixStatus{Status: neteye.ServiceStateUnknown},
 
+		Database:                &neteye.NetEyeServiceStatus{Status: neteye.ServiceStateUnknown},
 		VulnerabilityManagement: &neteye.NetEyeServiceStatus{Status: neteye.ServiceStateUnknown},
 	}
 }
@@ -788,6 +788,13 @@ func setServicesStatus(tenant *neteye.NetEyeTenant, results map[componentID]comp
 			services.Alyvix = &neteye.NetEyeAlyvixStatus{}
 		}
 		services.Alyvix.Status = state
+	}
+	if result, ok := results[tenantDatabaseComponentID]; ok {
+		state := serviceStateOf(result)
+		if result.State == componentStateReady && result.Reason == databaseDisabledReason {
+			state = neteye.ServiceStateDisabled
+		}
+		services.Database = &neteye.NetEyeServiceStatus{Status: state, Message: result.Message}
 	}
 	if result, ok := results[tenantVulnerabilityManagementComponentID]; ok {
 		state := serviceStateOf(result)
@@ -917,11 +924,25 @@ func (r *NetEyeTenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	onlyTheTenantPolicies := builder.WithPredicates(predicate.NewPredicateFuncs(func(object client.Object) bool {
 		return object.GetName() == TenantNamespacePolicyName
 	}))
-	return ctrl.NewControllerManagedBy(mgr).
+	controller := ctrl.NewControllerManagedBy(mgr).
 		For(&neteye.NetEyeTenant{}, builder.WithPredicates(reconcileOnSpecOrDeletionChange)).
 		Owns(networkPolicy).
 		Owns(&appsv1.Deployment{}).
-		Owns(&corev1.Service{}).
+		Owns(&corev1.Service{})
+	// The Cluster and the Databases of CloudNativePG are watched only when its
+	// CRDs exist: a watch on a missing kind stops the manager. They have no
+	// owner reference to the tenant, so they are mapped to it by their
+	// namespace. Without the CRDs the database of a tenant reports that
+	// CloudNativePG is not installed, and the operator needs a restart to watch
+	// them once the installer adds the CRDs.
+	if cnpgInstalled(mgr) {
+		for _, gvk := range []schema.GroupVersionKind{cnpgClusterGVK, cnpgDatabaseGVK} {
+			object := &unstructured.Unstructured{}
+			object.SetGroupVersionKind(gvk)
+			controller = controller.Watches(object, handler.EnqueueRequestsFromMapFunc(tenantForInternalDatabaseObject))
+		}
+	}
+	return controller.
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(tenantForNamespace)).
 		Watches(&neteye.NetEyeProcedureGate{}, handler.EnqueueRequestsFromMapFunc(tenantForProcedureGate)).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.tenantForSecret)).

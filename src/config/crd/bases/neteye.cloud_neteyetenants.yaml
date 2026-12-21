@@ -122,10 +122,11 @@ spec:
               classisServer:
                 description: |-
                   ClassisServer holds the settings of the Classis Server of the tenant. It
-                  does not turn the server on: the type of the database does. The operator
-                  runs the server on a database of type External, which needs this field
-                  for the credentials of the server. On a database of type Internal the
-                  operator does not run the server yet, and this field must not be set.
+                  does not turn the server on: the operator always runs it, on the
+                  database of the tenant. On a database of type External this field is
+                  required, for the credentials of the server. On a database of type
+                  Internal it is optional, and dbConnection must not name credentials: the
+                  operator creates the role of the server and its password.
                 properties:
                   adminUsersSecretName:
                     description: |-
@@ -237,9 +238,10 @@ spec:
                 description: |-
                   Database is the PostgreSQL of the tenant, shared by the services of the
                   tenant that need one: each service has a database and a role of its own
-                  on it. The default is a database of type Internal. The type can change
-                  only from Internal to External, while Internal deploys nothing: moving
-                  the records to another PostgreSQL is a migration, not an edit.
+                  on it. The default is a database of type Internal, which the operator
+                  runs in the namespace of the tenant. The type can change only from
+                  Internal to External, and the operator does not move the records: that
+                  is a migration, not an edit.
                 properties:
                   external:
                     description: External is the PostgreSQL of type External.
@@ -281,13 +283,34 @@ spec:
                     - caSecret
                     - host
                     type: object
+                  internal:
+                    description: |-
+                      Internal sets the PostgreSQL of type Internal. It is optional: its fields
+                      have their defaults while it is unset. It must not be set when type is
+                      External.
+                    properties:
+                      storageSize:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        default: 10Gi
+                        description: |-
+                          StorageSize is the size of the volume of the PostgreSQL. It uses the
+                          default StorageClass of the cluster, and it can grow but not shrink:
+                          the StorageClass must allow the expansion of volumes for the growth to
+                          reach the volume. The default is 10Gi.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                    type: object
                   type:
                     default: Internal
                     description: |-
                       Type says who runs the database: Internal, the default, for a
-                      PostgreSQL in the cluster that the operator will run and does not deploy
-                      yet, or External for a PostgreSQL that someone else runs, described by
-                      external.
+                      PostgreSQL in the cluster that the operator runs with CloudNativePG, or
+                      External for a PostgreSQL that someone else runs, described by external.
+                      The type changes only from Internal to External: the operator then stops
+                      managing the Internal database and leaves it, with its records, where it
+                      is.
                     enum:
                     - Internal
                     - External
@@ -397,10 +420,14 @@ spec:
                     description: |-
                       DBConnection is how the service connects to the PostgreSQL of the tenant:
                       the host, the port and the CA come from spec.database, which the module
-                      needs. The database and its role must exist: the operator creates nothing
-                      on the PostgreSQL. The role must not be a superuser, because row-level
-                      security does not apply to superusers, and it must be able to create
-                      tables in the database, because the service migrates its schema.
+                      needs. On a database of type External the database and its role must
+                      exist, the operator creates nothing on the PostgreSQL, and
+                      usernameSecret and passwordSecret are required. The role must not be a
+                      superuser, because row-level security does not apply to superusers, and
+                      it must be able to create tables in the database, because the service
+                      migrates its schema. On a database of type Internal the operator creates
+                      the database and the role, which owns it, and the two Secrets must not
+                      be set.
                     properties:
                       dbName:
                         default: vulnerability_management
@@ -459,12 +486,9 @@ spec:
                     default: false
                     description: |-
                       Enabled enables the module for the tenant. Disabling it removes what the
-                      operator created for it and leaves the Secrets that people provided.
-
-                      For now the module also needs a database of type External: while the
-                      database of the tenant is of type Internal, the default, which the
-                      operator does not deploy yet, the module is treated as disabled even if
-                      enabled is true.
+                      operator created for it and leaves the Secrets that people provided. On
+                      a database of type Internal the operator also leaves the database and
+                      the role of the module, with their records.
                     type: boolean
                   replicas:
                     default: 1
@@ -509,8 +533,8 @@ spec:
                 type: string
               servicesStatus:
                 description: |-
-                  ServicesStatus reports observed state for the Gateway, the RDP access and
-                  the vulnerability management of the tenant, in the same form as the services of the NetEye resource.
+                  ServicesStatus reports observed state for the Gateway, the RDP access, the
+                  database and the vulnerability management of the tenant, in the same form as the services of the NetEye resource.
                   A reconciliation that stops before it reaches them reports them as
                   Unknown.
                 properties:
@@ -566,6 +590,26 @@ spec:
                         type: object
                       status:
                         description: Status is the observed state of the RDP access.
+                        type: string
+                    type: object
+                  database:
+                    description: |-
+                      Database reports the observed state of the Internal database: its
+                      CloudNativePG Cluster, and the databases and the roles of the services.
+                      It is Failed while CloudNativePG is not installed in the cluster. It is
+                      Disabled while the database of the tenant is of type External.
+                    properties:
+                      message:
+                        description: Message is a human-readable status message for
+                          this service.
+                        type: string
+                      resolvedImage:
+                        description: ResolvedImage is the container image resolved
+                          for this service.
+                        type: string
+                      status:
+                        description: ServiceState is the per-service state reported
+                          in NetEyeServiceStatus.Status.
                         type: string
                     type: object
                   gateway:
