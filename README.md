@@ -292,6 +292,16 @@ spec:
     internal:
       # It can grow, if the StorageClass allows it, and never shrink.
       storageSize: 20Gi
+      # Optional. Empty means the default StorageClass of the cluster. A
+      # name is another StorageClass, which must exist: if it does not, the
+      # database is Degraded. It cannot change later.
+      # storageClassName: longhorn
+      # Optional. When set, the operator creates a StorageClass of NetEye
+      # (OpenEBS LVM, on this volume group, XFS, expandable), named
+      # storageClassName or, when that is empty, <tenant>-database,
+      # and keeps it when the tenant is deleted. Use it for the default
+      # StorageClass of NetEye on another volume group.
+      volumeGroup: vg_data
 ```
 
 An `External` database is set like this:

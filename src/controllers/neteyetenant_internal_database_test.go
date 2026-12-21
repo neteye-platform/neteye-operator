@@ -13,6 +13,7 @@ import (
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -641,5 +642,146 @@ func TestInternalDatabaseWithoutCloudNativePGAgainstAPIServer(t *testing.T) {
 	result, err = reconcilerOnAPIServer(manager.GetClient()).reconcileInternalDatabase(timeout, tenant)
 	if err != nil || result.Reason != "CloudNativePGNotInstalled" {
 		t.Errorf("through the client of the manager: result = %+v, %v; want CloudNativePGNotInstalled", result, err)
+	}
+}
+
+func tenantWithStorage(class, group string) *neteye.NetEyeTenant {
+	tenant := tenantResource()
+	tenant.Spec.Database = &neteye.TenantDatabaseSpec{Internal: &neteye.TenantInternalDatabaseSpec{StorageClassName: class, VolumeGroup: group}}
+	return tenant
+}
+
+func storageClassNamed(name string, expansion bool) *storagev1.StorageClass {
+	return &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: name}, Provisioner: "example.com/csi", AllowVolumeExpansion: &expansion}
+}
+
+func TestInternalDatabaseUsesAStorageClassThatExists(t *testing.T) {
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantWithStorage("fast", ""), netEyeResource(), storageClassNamed("fast", true))
+	reconcileTenant(t, r)
+	if got := nested[string](t, internalCluster(t, c), "spec", "storage", "storageClass"); got != "fast" {
+		t.Errorf("storageClass = %q, want fast", got)
+	}
+	// The class is the one of the cluster: the operator did not make another.
+	classes := &storagev1.StorageClassList{}
+	if err := c.List(context.Background(), classes); err != nil || len(classes.Items) != 1 {
+		t.Errorf("StorageClasses = %v, %v; want only the one that existed", classes.Items, err)
+	}
+}
+
+func TestInternalDatabaseWithAMissingStorageClassIsDegraded(t *testing.T) {
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantWithStorage("absent", ""), netEyeResource())
+	reconcileTenantRequestAllowingError(t, r)
+	state, message := tenantComponentState(t, c, tenantDatabaseComponentID)
+	if state != "failed" || !strings.Contains(message, "StorageClass absent") {
+		t.Errorf("database = %q %q, want failed with a message that names the StorageClass absent", state, message)
+	}
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(cnpgClusterGVK)
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: internalDatabaseClusterName}, cluster); err == nil {
+		t.Error("the Cluster exists although its StorageClass does not")
+	}
+}
+
+func TestInternalDatabaseCreatesTheStorageClassOfAVolumeGroup(t *testing.T) {
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantWithStorage("neteye-db", "vg_data"), netEyeResource())
+	reconcileTenant(t, r)
+	class := &storagev1.StorageClass{}
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "neteye-db"}, class); err != nil {
+		t.Fatalf("get the StorageClass: %v", err)
+	}
+	want := internalDatabaseStorageClassOf(testTenant, "neteye-db", "vg_data")
+	if class.Labels[internalDatabaseTenantLabel] != testTenant {
+		t.Errorf("labels = %v, want the tenant that created the class", class.Labels)
+	}
+	if class.Provisioner != "local.csi.openebs.io" || !reflect.DeepEqual(class.Parameters, map[string]string{"storage": "lvm", "volgroup": "vg_data", "fsType": "xfs"}) ||
+		*class.ReclaimPolicy != corev1.PersistentVolumeReclaimDelete || *class.VolumeBindingMode != storagev1.VolumeBindingWaitForFirstConsumer || !*class.AllowVolumeExpansion ||
+		class.Labels[internalDatabaseManagedLabel] != internalDatabaseManagedValue || len(class.OwnerReferences) != 0 {
+		t.Errorf("StorageClass = %+v, want %+v, labeled, without an owner", class, want)
+	}
+	if got := nested[string](t, internalCluster(t, c), "spec", "storage", "storageClass"); got != "neteye-db" {
+		t.Errorf("storageClass = %q, want neteye-db", got)
+	}
+
+	// A second pass changes nothing, and the class stays when the tenant goes.
+	reconcileTenant(t, r)
+	if err := c.Delete(context.Background(), getTenant(t, c, testTenant, testTenant)); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "neteye-db"}, class); err != nil {
+		t.Errorf("the StorageClass is gone with the tenant: %v", err)
+	}
+}
+
+func TestInternalDatabaseDoesNotTouchAStorageClassThatIsNotItsOwn(t *testing.T) {
+	foreign := internalDatabaseStorageClassOf(testTenant, "neteye-db", "vg_data")
+	foreign.Labels = nil
+	other := internalDatabaseStorageClassOf(testTenant, "neteye-db", "vg_other")
+	for name, class := range map[string]*storagev1.StorageClass{"not made by the operator": foreign, "other parameters": other} {
+		r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantWithStorage("neteye-db", "vg_data"), netEyeResource(), class.DeepCopy())
+		reconcileTenantRequestAllowingError(t, r)
+		state, message := tenantComponentState(t, c, tenantDatabaseComponentID)
+		if state != "failed" || !strings.Contains(message, "StorageClass neteye-db") {
+			t.Errorf("%s: database = %q %q, want failed with a message that names the StorageClass", name, state, message)
+		}
+		if name == "not made by the operator" && !strings.Contains(message, "exists and was not made by the operator") {
+			t.Errorf("%s: message = %q", name, message)
+		}
+		live := &storagev1.StorageClass{}
+		if err := c.Get(context.Background(), types.NamespacedName{Name: "neteye-db"}, live); err != nil || !reflect.DeepEqual(live.Parameters, class.Parameters) || !reflect.DeepEqual(live.Labels, class.Labels) {
+			t.Errorf("%s: the StorageClass changed: %+v, %v", name, live, err)
+		}
+	}
+}
+
+func TestInternalDatabaseDoesNotGrowOnAStorageClassThatCannotExpand(t *testing.T) {
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantWithStorage("fixed", ""), netEyeResource(), storageClassNamed("fixed", false))
+	reconcileTenant(t, r)
+	grown := getTenant(t, c, testTenant, testTenant)
+	grown.Spec.Database.Internal.StorageSize = resource.MustParse("20Gi")
+	if err := c.Update(context.Background(), grown); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenantRequestAllowingError(t, r)
+	state, message := tenantComponentState(t, c, tenantDatabaseComponentID)
+	if state != "failed" || !strings.Contains(message, "StorageClass fixed") || !strings.Contains(message, "expansion") {
+		t.Errorf("database = %q %q, want failed because the StorageClass fixed cannot expand", state, message)
+	}
+	if size := nested[string](t, internalCluster(t, c), "spec", "storage", "size"); size != "10Gi" {
+		t.Errorf("size = %q, want 10Gi kept", size)
+	}
+}
+
+func TestInternalDatabaseGrowsOnTheDefaultStorageClassThatCanExpand(t *testing.T) {
+	class := storageClassNamed("standard", true)
+	class.Annotations = map[string]string{defaultStorageClassAnnotation: "true"}
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantResource(), netEyeResource(), class)
+	reconcileTenant(t, r)
+	if _, found, _ := unstructured.NestedString(internalCluster(t, c).Object, "spec", "storage", "storageClass"); found {
+		t.Error("the Cluster names a StorageClass: it must use the default of the cluster")
+	}
+	grown := getTenant(t, c, testTenant, testTenant)
+	grown.Spec.Database = &neteye.TenantDatabaseSpec{Internal: &neteye.TenantInternalDatabaseSpec{StorageSize: resource.MustParse("20Gi")}}
+	if err := c.Update(context.Background(), grown); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+	if size := nested[string](t, internalCluster(t, c), "spec", "storage", "size"); size != "20Gi" {
+		t.Errorf("size = %q, want 20Gi", size)
+	}
+}
+
+// A volume group without a name for the class makes the operator create the
+// class of the tenant, and the Cluster uses it.
+func TestInternalDatabaseCreatesTheStorageClassOfTheTenantForAVolumeGroup(t *testing.T) {
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantWithStorage("", "vg01"), netEyeResource())
+	reconcileTenant(t, r)
+	name := testTenant + "-database"
+	class := &storagev1.StorageClass{}
+	if err := c.Get(context.Background(), types.NamespacedName{Name: name}, class); err != nil || class.Parameters["volgroup"] != "vg01" || class.Labels[internalDatabaseTenantLabel] != testTenant {
+		t.Fatalf("StorageClass %s = %+v, %v; want one of the tenant on the volume group vg01", name, class, err)
+	}
+	if got := nested[string](t, internalCluster(t, c), "spec", "storage", "storageClass"); got != name {
+		t.Errorf("storageClass = %q, want %s", got, name)
 	}
 }

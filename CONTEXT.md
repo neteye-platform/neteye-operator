@@ -37,11 +37,18 @@ on it. Its type says who runs it: `Internal`, the default, is a CloudNativePG
 `Cluster` named `neteye-database` that the operator runs in the namespace of the
 tenant, with one instance, the PostgreSQL image of the release (pinned by
 digest, a standard image of major 19) and a volume of
-`spec.database.internal.storageSize` (default `10Gi`, the default StorageClass
-of the cluster, it can grow and never shrink). The operator makes a managed role
-and a `Database` for the Classis Server and, while it is enabled, for
-vulnerability management, with the name of the database as the role, and a
-Secret `<service>-db` with a generated password that is never rotated. `pg_hba`
+`spec.database.internal.storageSize` (default `10Gi`, it can grow and never
+shrink) of the StorageClass `storageClassName` (the default one of the cluster
+when unset; another class must exist). When `volumeGroup` is set, the operator
+creates the StorageClass (named `storageClassName`, or
+`<tenant>-database` when unset; OpenEBS LVM, XFS, expandable), labeled
+as its own and with the tenant in a label, no owner, and it stays when the
+tenant goes; a class of that name that it did not make, or that has other
+parameters, is an error and is left alone. `storageClassName` and `volumeGroup`
+cannot change once the database exists. The operator makes a managed role and a
+`Database` for the Classis Server and, while it is enabled, for vulnerability
+management, with the name of the database as the role, and a Secret
+`<service>-db` with a generated password that is never rotated. `pg_hba`
 admits each role to its own database only, over TLS. The services reach the
 Service `neteye-database-rw` and trust the CA that CloudNativePG made. `dbName`
 of a service cannot change once its role exists, because the Secret is made for

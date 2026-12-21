@@ -745,3 +745,56 @@ func TestNetEyeTenantValidatorWarnsThatTheRecordsDoNotMoveToAnExternalDatabase(t
 		t.Errorf("warnings = %v on an update that changes no type", warnings)
 	}
 }
+
+func internalTenantWithStorage(class, group string) *NetEyeTenant {
+	tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+	tenant.Spec.Database = &TenantDatabaseSpec{Type: TenantDatabaseInternal, Internal: &TenantInternalDatabaseSpec{StorageClassName: class, VolumeGroup: group}}
+	return tenant
+}
+
+func TestNetEyeTenantValidatorChecksTheStorageClassOfTheInternalDatabase(t *testing.T) {
+	v := tenantValidator(t)
+	for name, tenant := range map[string]*NetEyeTenant{
+		"a class":              internalTenantWithStorage("fast", ""),
+		"a class with a group": internalTenantWithStorage("neteye-db", "vg_data"),
+		"neither":              internalTenantWithStorage("", ""),
+	} {
+		if _, err := v.ValidateCreate(context.Background(), tenant); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	// A volume group alone makes the operator derive the name of the class.
+	if _, err := v.ValidateCreate(context.Background(), internalTenantWithStorage("", "vg_data")); err != nil {
+		t.Errorf("a volume group without a class rejected: %v", err)
+	}
+	if _, err := v.ValidateUpdate(context.Background(), internalTenantWithStorage("neteye-db", "vg_data"), internalTenantWithStorage("neteye-db", "vg_data")); err != nil {
+		t.Errorf("an unchanged class rejected: %v", err)
+	}
+	for name, update := range map[string]struct {
+		old, new *NetEyeTenant
+		field    string
+	}{
+		"another class":                {internalTenantWithStorage("a", ""), internalTenantWithStorage("b", ""), "storageClassName"},
+		"a class once unset":           {internalTenantWithStorage("", ""), internalTenantWithStorage("b", ""), "storageClassName"},
+		"a group once unset, no class": {internalTenantWithStorage("", "vg1"), internalTenantWithStorage("", ""), "storageClassName"},
+		"another group, no class":      {internalTenantWithStorage("", "vg1"), internalTenantWithStorage("", "vg2"), "volumeGroup"},
+		"another group":                {internalTenantWithStorage("c", "vg1"), internalTenantWithStorage("c", "vg2"), "volumeGroup"},
+		"a group once unset":           {internalTenantWithStorage("c", ""), internalTenantWithStorage("c", "vg2"), "volumeGroup"},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err == nil || !strings.Contains(err.Error(), "spec.database.internal."+update.field) || !strings.Contains(err.Error(), "cannot change") {
+			t.Errorf("%s: error = %v, want a refusal to change %s", name, err, update.field)
+		}
+	}
+}
+
+func TestStorageClassNameOfAVolumeGroupIsOfTheTenant(t *testing.T) {
+	if got := (&TenantInternalDatabaseSpec{VolumeGroup: "vg00"}).EffectiveStorageClassName("neteye-tenant-2bh46bfv"); got != "neteye-tenant-2bh46bfv-database" {
+		t.Errorf("class = %q, want the class of the tenant", got)
+	}
+	if got := (&TenantInternalDatabaseSpec{StorageClassName: "mine", VolumeGroup: "vg00"}).EffectiveStorageClassName("t"); got != "mine" {
+		t.Errorf("class = %q, want the name of the spec", got)
+	}
+	if got := (&TenantInternalDatabaseSpec{}).EffectiveStorageClassName("t"); got != "" {
+		t.Errorf("class = %q, want empty", got)
+	}
+}

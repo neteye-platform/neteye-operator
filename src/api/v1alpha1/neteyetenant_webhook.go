@@ -321,6 +321,13 @@ func validateDatabase(oldObj, newObj *NetEyeTenant) field.ErrorList {
 			if current.Cmp(old) < 0 {
 				errors = append(errors, field.Invalid(path.Child("internal", "storageSize"), current.String(), fmt.Sprintf("cannot shrink from %s: a volume can grow, not shrink", old.String())))
 			}
+			oldInternal, newInternal := oldObj.Spec.EffectiveInternalDatabase(), newObj.Spec.EffectiveInternalDatabase()
+			if newInternal.EffectiveStorageClassName(newObj.Name) != oldInternal.EffectiveStorageClassName(oldObj.Name) {
+				errors = append(errors, field.Invalid(path.Child("internal", "storageClassName"), newInternal.EffectiveStorageClassName(newObj.Name), fmt.Sprintf("cannot change from %q: the volume of the database does not change its StorageClass", oldInternal.EffectiveStorageClassName(oldObj.Name))))
+			}
+			if newInternal.EffectiveVolumeGroup() != oldInternal.EffectiveVolumeGroup() {
+				errors = append(errors, field.Invalid(path.Child("internal", "volumeGroup"), newInternal.EffectiveVolumeGroup(), fmt.Sprintf("cannot change from %q: the volume of the database does not change its StorageClass", oldInternal.EffectiveVolumeGroup())))
+			}
 		}
 	}
 	database := newObj.Spec.Database

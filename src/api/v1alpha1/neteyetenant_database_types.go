@@ -56,17 +56,41 @@ type TenantDatabaseSpec struct {
 const DefaultTenantInternalDatabaseStorageSize = "10Gi"
 
 // TenantInternalDatabaseSpec sets the PostgreSQL that the operator runs for a
-// tenant: one instance, with one volume of the default StorageClass of the
-// cluster. Each service that needs a database has a database and a role of its
+// tenant: one instance, with one volume of the StorageClass that
+// storageClassName names, or of the default one of the cluster. Each service that needs a database has a database and a role of its
 // own on it, with a generated password.
 type TenantInternalDatabaseSpec struct {
-	// StorageSize is the size of the volume of the PostgreSQL. It uses the
-	// default StorageClass of the cluster, and it can grow but not shrink:
-	// the StorageClass must allow the expansion of volumes for the growth to
-	// reach the volume. The default is 10Gi.
+	// StorageSize is the size of the volume of the PostgreSQL. It can grow but
+	// not shrink: the StorageClass must allow the expansion of volumes for the
+	// growth to reach the volume. The default is 10Gi.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:default="10Gi"
 	StorageSize resource.Quantity `json:"storageSize,omitempty"`
+
+	// StorageClassName is the StorageClass of the volume of the PostgreSQL.
+	// With volumeGroup unset, an empty name is the default StorageClass of the
+	// cluster, and a name is another StorageClass, which must exist: a name
+	// that no StorageClass has makes the database Degraded, and the operator
+	// uses the class as it is. With volumeGroup set, the operator creates the
+	//  It cannot change once the database exists,
+	// because the volume does not change its class.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MaxLength=253
+	StorageClassName string `json:"storageClassName,omitempty"`
+
+	// VolumeGroup is the LVM volume group of the OpenEBS LVM driver. When it
+	// is set the operator creates the StorageClass that storageClassName
+	// names, or <tenant>-database when that is empty, with the provisioner
+	// local.csi.openebs.io, the parameters storage=lvm, volgroup=<volumeGroup>
+	// and fsType=xfs, the binding mode WaitForFirstConsumer, the reclaim policy
+	// Delete and the expansion of volumes allowed. The StorageClass is a
+	// resource of the cluster, so it has no owner and stays when the tenant
+	// goes. The operator refuses to change a StorageClass of that name that it
+	// did not create or that has other parameters. It cannot change once the
+	// database exists.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:MaxLength=127
+	VolumeGroup string `json:"volumeGroup,omitempty"`
 }
 
 // EffectiveStorageSize returns the size of the volume of the Internal
@@ -76,6 +100,34 @@ func (s *TenantInternalDatabaseSpec) EffectiveStorageSize() resource.Quantity {
 		return resource.MustParse(DefaultTenantInternalDatabaseStorageSize)
 	}
 	return s.StorageSize
+}
+
+// TenantInternalDatabaseStorageClassSuffix ends the name of the StorageClass
+// that the operator creates for a volume group when
+// spec.database.internal.storageClassName is unset: <tenant>-database.
+const TenantInternalDatabaseStorageClassSuffix = "-database"
+
+// EffectiveStorageClassName returns the StorageClass of the Internal database
+// of the tenant with that name: the name in the spec; for a volume group
+// without a name, <tenant>-database, a class of the tenant; else empty, for
+// the default StorageClass of the cluster.
+func (s *TenantInternalDatabaseSpec) EffectiveStorageClassName(tenant string) string {
+	if s == nil {
+		return ""
+	}
+	if s.StorageClassName == "" && s.VolumeGroup != "" {
+		return tenant + TenantInternalDatabaseStorageClassSuffix
+	}
+	return s.StorageClassName
+}
+
+// EffectiveVolumeGroup returns the LVM volume group of the Internal database:
+// empty when the operator does not create the StorageClass.
+func (s *TenantInternalDatabaseSpec) EffectiveVolumeGroup() string {
+	if s == nil {
+		return ""
+	}
+	return s.VolumeGroup
 }
 
 // TenantExternalDatabaseSpec is where an external PostgreSQL lives. The

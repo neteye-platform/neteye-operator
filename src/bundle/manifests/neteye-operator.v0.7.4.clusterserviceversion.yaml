@@ -144,6 +144,7 @@ spec:
           resources:
           - storageclasses
           verbs:
+          - create
           - get
           - list
           - watch

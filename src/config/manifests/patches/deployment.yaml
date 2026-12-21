@@ -28,7 +28,7 @@ spec:
               verbs: [create, get, list, update, watch]
             - apiGroups: [storage.k8s.io]
               resources: [storageclasses]
-              verbs: [get, list, watch]
+              verbs: [create, get, list, watch]
             - apiGroups: [apps]
               resources: [deployments, statefulsets]
               verbs: [create, delete, get, list, patch, update, watch]

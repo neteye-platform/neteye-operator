@@ -12,8 +12,10 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -72,7 +74,19 @@ const (
 	internalDatabaseManagedLabel = "app.kubernetes.io/managed-by"
 	internalDatabaseManagedValue = "neteye-operator"
 
+	// internalDatabaseTenantLabel names the tenant that created a StorageClass.
+	// The class is not owned by it and is shared by every tenant that names it.
+	internalDatabaseTenantLabel = "neteye.cloud/tenant"
+
 	databaseDisabledReason = "ExternalDatabase"
+
+	// The StorageClass that the operator creates for a volume group of the
+	// OpenEBS LVM driver.
+	openEBSLVMProvisioner = "local.csi.openebs.io"
+	openEBSLVMFSType      = "xfs"
+	// defaultStorageClassAnnotation marks the default StorageClass of the
+	// cluster.
+	defaultStorageClassAnnotation = "storageclass.kubernetes.io/is-default-class"
 )
 
 var (
@@ -182,16 +196,22 @@ func internalDatabaseRoles(services []internalDatabaseService) []any {
 }
 
 // internalDatabaseClusterSpec is the part of the spec of the Cluster that the
-// operator owns: one instance, a volume of the default StorageClass, the image
+// operator owns: one instance, a volume of the StorageClass of the spec (the
+// default one of the cluster when it names none), the image
 // of PostgreSQL, the pg_hba rules and a managed role for each service. The rest
 // of the spec is what CloudNativePG defaulted. The image is empty on a NetEye
 // line that does not ship one, and then CloudNativePG uses its own.
 func internalDatabaseClusterSpec(tenant *neteye.NetEyeTenant, image string, services []internalDatabaseService) map[string]any {
-	size := tenant.Spec.EffectiveInternalDatabase().EffectiveStorageSize()
+	internal := tenant.Spec.EffectiveInternalDatabase()
+	size := internal.EffectiveStorageSize()
+	storage := map[string]any{"size": size.String()}
+	if class := internal.EffectiveStorageClassName(tenant.Name); class != "" {
+		storage["storageClass"] = class
+	}
 	spec := map[string]any{
 		"instances":             int64(1),
 		"enableSuperuserAccess": false,
-		"storage":               map[string]any{"size": size.String()},
+		"storage":               storage,
 		"postgresql":            map[string]any{"pg_hba": internalDatabaseHBA(services)},
 		"managed":               map[string]any{"roles": internalDatabaseRoles(services)},
 	}
@@ -286,6 +306,9 @@ func (r *NetEyeTenantReconciler) reconcileInternalDatabase(ctx context.Context, 
 	if err := resources.EnsureNetworkPolicy(ctx, r.Client, tenant.Namespace, internalDatabaseClusterName, internalDatabaseNetworkPolicySpec(), owner); err != nil {
 		return degradedResult(id, "NetworkPolicyFailed", err.Error(), r.failureRequeue(), err)
 	}
+	if failure := r.ensureInternalDatabaseStorage(ctx, tenant); failure != nil {
+		return degradedResult(id, failure.reason, failure.Error(), r.failureRequeue(), failure)
+	}
 	if err := r.ensureInternalDatabaseCluster(ctx, tenant.Namespace, internalDatabaseClusterSpec(tenant, images.PostgreSQLImage, services)); err != nil {
 		if cnpgNotInstalled(err) {
 			message := "CloudNativePG is not installed in the cluster: the Internal database needs its CRDs (clusters.postgresql.cnpg.io), which the installer installs before the operator"
@@ -299,6 +322,131 @@ func (r *NetEyeTenantReconciler) reconcileInternalDatabase(ctx context.Context, 
 		}
 	}
 	return r.internalDatabaseResult(ctx, tenant, services)
+}
+
+// storageError is why the StorageClass of the database is not usable.
+type storageError struct {
+	reason string
+	err    error
+}
+
+func (f *storageError) Error() string { return f.err.Error() }
+func (f *storageError) Unwrap() error { return f.err }
+
+// ensureInternalDatabaseStorage checks the StorageClass of the volume before
+// the Cluster is written, so that a PVC never waits for a class that is not
+// there. When the spec has a volume group it creates the StorageClass; when
+// the spec names a class, it must exist; and a volume that grows needs a class
+// that allows the expansion. A failure stops the reconciliation of the
+// database.
+func (r *NetEyeTenantReconciler) ensureInternalDatabaseStorage(ctx context.Context, tenant *neteye.NetEyeTenant) *storageError {
+	internal := tenant.Spec.EffectiveInternalDatabase()
+	className := internal.EffectiveStorageClassName(tenant.Name)
+	if group := internal.EffectiveVolumeGroup(); group != "" {
+		if err := r.ensureInternalDatabaseStorageClass(ctx, tenant.Name, className, group); err != nil {
+			return &storageError{reason: "StorageClassFailed", err: err}
+		}
+	}
+	class, err := r.internalDatabaseStorageClass(ctx, className)
+	if err != nil {
+		return &storageError{reason: "StorageClassFailed", err: err}
+	}
+	if className != "" && class == nil {
+		message := fmt.Sprintf("the StorageClass %s of the database does not exist: create it, or name another one in spec.database.internal.storageClassName", className)
+		return &storageError{reason: "StorageClassNotFound", err: fmt.Errorf("%s", message)}
+	}
+	if class != nil && (class.AllowVolumeExpansion == nil || !*class.AllowVolumeExpansion) {
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(cnpgClusterGVK)
+		if err := r.Get(ctx, types.NamespacedName{Namespace: tenant.Namespace, Name: internalDatabaseClusterName}, live); err == nil {
+			want := internal.EffectiveStorageSize()
+			current, _, _ := unstructured.NestedString(live.Object, "spec", "storage", "size")
+			if have, parseErr := resource.ParseQuantity(current); parseErr == nil && want.Cmp(have) > 0 {
+				message := fmt.Sprintf("the volume of the database cannot grow from %s to %s: the StorageClass %s does not allow the expansion of volumes", have.String(), want.String(), class.Name)
+				return &storageError{reason: "StorageExpansionNotAllowed", err: fmt.Errorf("%s", message)}
+			}
+		}
+	}
+	return nil
+}
+
+// internalDatabaseStorageClass returns the StorageClass of the volume: the one
+// that is named or, for an empty name, the default one of the cluster. It is
+// nil when there is none.
+func (r *NetEyeTenantReconciler) internalDatabaseStorageClass(ctx context.Context, name string) (*storagev1.StorageClass, error) {
+	if name != "" {
+		class := &storagev1.StorageClass{}
+		if err := r.Get(ctx, types.NamespacedName{Name: name}, class); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("read the StorageClass %s: %w", name, err)
+		}
+		return class, nil
+	}
+	classes := &storagev1.StorageClassList{}
+	if err := r.List(ctx, classes); err != nil {
+		return nil, fmt.Errorf("list the StorageClasses: %w", err)
+	}
+	for i := range classes.Items {
+		if classes.Items[i].Annotations[defaultStorageClassAnnotation] == "true" {
+			return &classes.Items[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// internalDatabaseStorageClassOf is the StorageClass that the operator creates
+// for a volume group. Its parameters are immutable.
+func internalDatabaseStorageClassOf(tenant, name, volumeGroup string) *storagev1.StorageClass {
+	reclaim := corev1.PersistentVolumeReclaimDelete
+	binding := storagev1.VolumeBindingWaitForFirstConsumer
+	expansion := true
+	return &storagev1.StorageClass{
+		ObjectMeta:           metav1.ObjectMeta{Name: name, Labels: map[string]string{internalDatabaseManagedLabel: internalDatabaseManagedValue, internalDatabaseTenantLabel: tenant}},
+		Provisioner:          openEBSLVMProvisioner,
+		Parameters:           map[string]string{"storage": "lvm", "volgroup": volumeGroup, "fsType": openEBSLVMFSType},
+		ReclaimPolicy:        &reclaim,
+		VolumeBindingMode:    &binding,
+		AllowVolumeExpansion: &expansion,
+	}
+}
+
+// ensureInternalDatabaseStorageClass creates the StorageClass of a volume
+// group. It has no owner reference, because it belongs to the cluster, and the
+// operator never deletes it: the data of the database survive the tenant, and
+// other tenants may use the class. A class of that name that the operator did
+// not create, or that differs from the wanted one, is an error and is left as
+// it is.
+func (r *NetEyeTenantReconciler) ensureInternalDatabaseStorageClass(ctx context.Context, tenant, name, volumeGroup string) error {
+	desired := internalDatabaseStorageClassOf(tenant, name, volumeGroup)
+	live := &storagev1.StorageClass{}
+	err := r.Get(ctx, types.NamespacedName{Name: name}, live)
+	switch {
+	case apierrors.IsNotFound(err):
+		if err := r.Create(ctx, desired); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				return fmt.Errorf("the StorageClass %s was created meanwhile: it is checked at the next pass", name)
+			}
+			return fmt.Errorf("create the StorageClass %s: %w", name, err)
+		}
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the StorageClass %s: %w", name, err)
+	}
+	if live.Labels[internalDatabaseManagedLabel] != internalDatabaseManagedValue {
+		return fmt.Errorf("the StorageClass %s exists and was not made by the operator: delete it, or use it as it is by unsetting spec.database.internal.volumeGroup", name)
+	}
+	if live.Provisioner != desired.Provisioner || !reflect.DeepEqual(live.Parameters, desired.Parameters) ||
+		!ptrEqual(live.ReclaimPolicy, desired.ReclaimPolicy) || !ptrEqual(live.VolumeBindingMode, desired.VolumeBindingMode) ||
+		!ptrEqual(live.AllowVolumeExpansion, desired.AllowVolumeExpansion) {
+		return fmt.Errorf("the StorageClass %s was made by the operator with other parameters (%s, %v): they cannot change, so use another storageClassName for the volume group %s", name, live.Provisioner, live.Parameters, volumeGroup)
+	}
+	return nil
+}
+
+func ptrEqual[T comparable](a, b *T) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 // ensureInternalDatabaseSecret creates the Secret with the credentials of the

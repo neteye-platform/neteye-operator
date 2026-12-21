@@ -289,18 +289,42 @@ spec:
                       have their defaults while it is unset. It must not be set when type is
                       External.
                     properties:
+                      storageClassName:
+                        description: |-
+                          StorageClassName is the StorageClass of the volume of the PostgreSQL.
+                          With volumeGroup unset, an empty name is the default StorageClass of the
+                          cluster, and a name is another StorageClass, which must exist: a name
+                          that no StorageClass has makes the database Degraded, and the operator
+                          uses the class as it is. With volumeGroup set, the operator creates the
+                           It cannot change once the database exists,
+                          because the volume does not change its class.
+                        maxLength: 253
+                        type: string
                       storageSize:
                         anyOf:
                         - type: integer
                         - type: string
                         default: 10Gi
                         description: |-
-                          StorageSize is the size of the volume of the PostgreSQL. It uses the
-                          default StorageClass of the cluster, and it can grow but not shrink:
-                          the StorageClass must allow the expansion of volumes for the growth to
-                          reach the volume. The default is 10Gi.
+                          StorageSize is the size of the volume of the PostgreSQL. It can grow but
+                          not shrink: the StorageClass must allow the expansion of volumes for the
+                          growth to reach the volume. The default is 10Gi.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
+                      volumeGroup:
+                        description: |-
+                          VolumeGroup is the LVM volume group of the OpenEBS LVM driver. When it
+                          is set the operator creates the StorageClass that storageClassName
+                          names, or <tenant>-database when that is empty, with the provisioner
+                          local.csi.openebs.io, the parameters storage=lvm, volgroup=<volumeGroup>
+                          and fsType=xfs, the binding mode WaitForFirstConsumer, the reclaim policy
+                          Delete and the expansion of volumes allowed. The StorageClass is a
+                          resource of the cluster, so it has no owner and stays when the tenant
+                          goes. The operator refuses to change a StorageClass of that name that it
+                          did not create or that has other parameters. It cannot change once the
+                          database exists.
+                        maxLength: 127
+                        type: string
                     type: object
                   type:
                     default: Internal
