@@ -98,9 +98,6 @@ func sharedNoProxy(ne *neteye.NetEye) []string {
 		elasticstack.GRPCRouteHostname,
 		elasticstack.CrossTenantRouteHostname,
 	}
-	if ne.Spec.Identity.Hostname != "" {
-		entries = append(entries, ne.Spec.Identity.Hostname)
-	}
 	if ne.Spec.ElasticStack != nil {
 		for _, endpoint := range ne.Spec.ElasticStack.ElasticsearchEndpoints {
 			if u, err := url.Parse(endpoint); err == nil && u.Hostname() != "" {
@@ -112,11 +109,7 @@ func sharedNoProxy(ne *neteye.NetEye) []string {
 }
 
 // tenantNoProxy are the destinations that the workloads of a tenant reach
-// directly: the RDP Services, the RDP hostname and the identity provider.
+// directly: the RDP Services, the RDP hostname and the Keycloak route hostname.
 func tenantNoProxy(ne *neteye.NetEye, namespace string) []string {
-	entries := []string{alyvix.ServiceName, alyvix.GuacdName, alyvix.Hostname(namespace), keycloak.RouteHostname}
-	if ne.Spec.Identity.Hostname != "" {
-		entries = append(entries, ne.Spec.Identity.Hostname)
-	}
-	return entries
+	return []string{alyvix.ServiceName, alyvix.GuacdName, alyvix.Hostname(namespace), keycloak.RouteHostname}
 }
