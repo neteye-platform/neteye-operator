@@ -277,7 +277,9 @@ func internalDatabaseObjectSpec(service internalDatabaseService) map[string]any 
 // what the pod of the PostgreSQL needs. Ingress: the port of PostgreSQL to the
 // pods of the namespace, which are the services of the tenant, and the ports of
 // PostgreSQL and of the instance manager to the namespace of CloudNativePG,
-// whose operator reads the state of the instance. Egress: DNS, and the
+// whose operator reads the state of the instance. Egress: DNS, the port of
+// PostgreSQL to the other instances of the Cluster, which the replicas use to
+// follow the primary, and the
 // Kubernetes API, which the instance manager calls and which a native policy
 // cannot name, so the rule is open to any destination on its ports, as in the
 // other policies of the tenant.
@@ -298,6 +300,13 @@ func internalDatabaseNetworkPolicySpec() map[string]any {
 		"egress": []any{
 			resources.DNSEgressRule(),
 			anyPeerPorts(resources.NetworkPolicyPorts("TCP", 443, 6443)),
+			// A replica streams from the primary, and rewinds from it: the
+			// instances of the Cluster reach each other on the port of
+			// PostgreSQL. The ingress rule of the namespace admits the other end.
+			map[string]any{
+				"to":    []any{map[string]any{"podSelector": podSelector(map[string]string{internalDatabaseClusterLabel: internalDatabaseClusterName})}},
+				"ports": resources.NetworkPolicyPorts("TCP", int64(internalDatabasePort)),
+			},
 		},
 	}
 }

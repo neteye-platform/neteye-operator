@@ -299,6 +299,23 @@ func TestInternalDatabaseHasAnAccessPolicy(t *testing.T) {
 	if ingress := spec["ingress"].([]any); len(ingress) != 2 {
 		t.Errorf("ingress = %v, want the services and the operator of CloudNativePG", ingress)
 	}
+	// A replica reaches the primary on the port of PostgreSQL.
+	found := false
+	for _, rule := range spec["egress"].([]any) {
+		rule := rule.(map[string]any)
+		to, _ := rule["to"].([]any)
+		if len(to) != 1 {
+			continue
+		}
+		labels := to[0].(map[string]any)["podSelector"].(map[string]any)["matchLabels"].(map[string]any)
+		ports, _ := rule["ports"].([]any)
+		if labels[internalDatabaseClusterLabel] == internalDatabaseClusterName && len(ports) == 1 && reflect.DeepEqual(ports[0], resources.NetworkPolicyPorts("TCP", int64(internalDatabasePort))[0]) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("egress = %v, want the port 5432 to the pods of the Cluster", spec["egress"])
+	}
 	policy := &unstructured.Unstructured{}
 	policy.SetGroupVersionKind(resources.NetworkPolicyGVK())
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: testTenant, Name: internalDatabaseClusterName}, policy); err != nil {
