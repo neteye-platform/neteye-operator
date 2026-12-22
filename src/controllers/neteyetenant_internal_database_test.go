@@ -966,10 +966,23 @@ func TestInternalDatabaseSaysWhenAVolumeStaysPending(t *testing.T) {
 	}
 	tenant := tenantWithStorage("", "vg01")
 	tenant.Spec.Database.Internal.Instances = 2
-	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenant, netEyeResource(), claim)
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenant, netEyeResource(), claim, workerNode("node-b", true, false))
 	reconcileTenantRequestAllowingError(t, r)
 	state, message := tenantComponentState(t, c, tenantDatabaseComponentID)
 	if state != "failed" || !strings.Contains(message, "neteye-database-2") || !strings.Contains(message, "node-b") || !strings.Contains(message, "volume group vg01") {
 		t.Errorf("database = %q %q, want failed because a volume is Pending for the volume group", state, message)
+	}
+}
+
+// workerNode is a node that takes pods, ready or not, cordoned or not.
+func workerNode(name string, ready, cordoned bool) *corev1.Node {
+	status := corev1.ConditionTrue
+	if !ready {
+		status = corev1.ConditionFalse
+	}
+	return &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       corev1.NodeSpec{Unschedulable: cordoned},
+		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: status}}},
 	}
 }

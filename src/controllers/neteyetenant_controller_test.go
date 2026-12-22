@@ -177,7 +177,15 @@ func markClusterReady(cluster *unstructured.Unstructured) {
 	for _, role := range roles {
 		reconciled = append(reconciled, role.(map[string]any)["name"])
 	}
+	instances, found, _ := unstructured.NestedInt64(cluster.Object, "spec", "instances")
+	if !found {
+		instances = 1
+	}
 	_ = unstructured.SetNestedField(cluster.Object, "Cluster in healthy state", "status", "phase")
+	_ = unstructured.SetNestedField(cluster.Object, instances, "status", "instances")
+	_ = unstructured.SetNestedField(cluster.Object, instances, "status", "readyInstances")
+	_ = unstructured.SetNestedField(cluster.Object, "neteye-database-1", "status", "currentPrimary")
+	_ = unstructured.SetNestedField(cluster.Object, "neteye-database-1", "status", "targetPrimary")
 	_ = unstructured.SetNestedSlice(cluster.Object, []any{map[string]any{"type": "Ready", "status": "True", "reason": "ClusterIsReady", "message": "Cluster is Ready", "lastTransitionTime": "2026-12-21T12:00:00Z"}}, "status", "conditions")
 	_ = unstructured.SetNestedSlice(cluster.Object, reconciled, "status", "managedRolesStatus", "byStatus", "reconciled")
 }

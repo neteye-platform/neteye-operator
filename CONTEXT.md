@@ -60,7 +60,19 @@ can change at any time) and no backup. With more than one, the instances never
 share a node (required pod anti-affinity), each has a volume of its own on the
 same StorageClass, and the volume group must exist on every node that hosts
 one; a pod that no node can take, or a volume that stays Pending, makes the
-database Degraded after two minutes. On a StorageClass that is local to a node,
+database Degraded after two minutes, unless the cluster has the nodes and one
+is down or cordoned: then the database waits for it (`WaitingForNode`). The
+anti-affinity is required whatever the number of instances, so that changing the
+number does not change the pod template and CloudNativePG does not roll the
+pods. The state of the database is not the condition Ready of the Cluster alone:
+the operator reads the primary and its pod, the endpoints of the Service of the
+primary and the ready instances. With the primary serving and fewer instances
+ready than asked, the database is not Ready (`RedundancyDegraded`) but does not
+hold back the services; while the primary changes it waits (`FailoverInProgress`);
+with no primary it waits (`PrimaryUnavailable`) and fails only after two minutes,
+with the words of CloudNativePG. The operator never chooses the primary, never
+scales the database to the nodes and never deletes a pod or a volume. See
+`docs/internal-database-ha.md`. On a StorageClass that is local to a node,
 such as `neteye-lvm`, the records of a single instance are lost with its node or
 disk; a replica keeps them, but replicas are no backup against a mistake.
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -754,15 +755,26 @@ func (r *NetEyeTenantReconciler) internalDatabaseResult(ctx context.Context, ten
 		}
 		return degradedResult(id, "ClusterFailed", err.Error(), r.failureRequeue(), err)
 	}
+	assessment := r.assessInternalDatabase(ctx, tenant, cluster)
 	if stuck := r.internalDatabaseStuck(ctx, tenant); stuck != nil {
-		return degradedResult(id, stuck.reason, stuck.Error(), r.failureRequeue(), stuck)
-	}
-	if !clusterReady(cluster) {
-		phase, _, _ := unstructured.NestedString(cluster.Object, "status", "phase")
-		if phase == "" {
-			phase = "no state yet"
+		switch {
+		case !stuck.temporary:
+			return degradedResult(id, stuck.reason, stuck.Error(), r.failureRequeue(), stuck)
+		case assessment.PrimaryServing:
+			// A node is away and the primary is not on it: the database
+			// serves without the instance that waits for it.
+			result, err := progressingResult(id, stuck.reason, stuck.Error(), r.progressingRequeue())
+			result.ServesDependants = true
+			return result, err
+		default:
+			return progressingResult(id, stuck.reason, stuck.Error(), r.progressingRequeue())
 		}
-		return progressingResult(id, "WaitingForCluster", fmt.Sprintf("waiting for the Cluster %s to be ready: %s", internalDatabaseClusterName, phase), r.progressingRequeue())
+	}
+	if assessment.Failed {
+		return degradedResult(id, assessment.Reason, assessment.Message, r.failureRequeue(), fmt.Errorf("%s", assessment.Message))
+	}
+	if !assessment.PrimaryServing {
+		return progressingResult(id, assessment.Reason, assessment.Message, r.progressingRequeue())
 	}
 	endpoint := internalDatabaseEndpoint(tenant)
 	ca, err := r.getSecretIfPresent(ctx, tenant.Namespace, endpoint.CASecret.Name)
@@ -807,7 +819,26 @@ func (r *NetEyeTenantReconciler) internalDatabaseResult(ctx context.Context, ten
 	if len(waiting) > 0 {
 		return progressingResult(id, "WaitingForDatabases", "waiting for CloudNativePG to create: "+strings.Join(waiting, ", "), r.progressingRequeue())
 	}
+	if assessment.Health != databaseHealthy {
+		// The primary serves and the services have their databases, but the
+		// redundancy that the spec asks for is not there: not ready, and not
+		// a reason to hold back the services that the primary serves.
+		result, err := progressingResult(id, assessment.Reason, assessment.Message, r.progressingRequeue())
+		result.ServesDependants = true
+		return result, err
+	}
 	return readyResult(id, "ClusterReady", fmt.Sprintf("The database of the tenant is ready on %s:%d", endpoint.Host, endpoint.Port))
+}
+
+// assessInternalDatabase reads what the assessment needs outside the Cluster:
+// its pods and the endpoints of the Service of the primary. What cannot be read
+// is left out, and the assessment falls back to what CloudNativePG reports.
+func (r *NetEyeTenantReconciler) assessInternalDatabase(ctx context.Context, tenant *neteye.NetEyeTenant, cluster *unstructured.Unstructured) databaseAssessment {
+	pods := &corev1.PodList{}
+	podsErr := r.apiReader().List(ctx, pods, client.InNamespace(tenant.Namespace), client.MatchingLabels{internalDatabaseClusterLabel: internalDatabaseClusterName})
+	endpointSlices := &discoveryv1.EndpointSliceList{}
+	slicesErr := r.apiReader().List(ctx, endpointSlices, client.InNamespace(tenant.Namespace), client.MatchingLabels{discoveryv1.LabelServiceName: internalDatabaseServiceName})
+	return assessInternalDatabase(cluster, pods.Items, podsErr == nil, endpointSlices.Items, slicesErr == nil, time.Now())
 }
 
 // internalDatabaseStuckAfter is how long a pod or a volume of the database may
@@ -819,6 +850,9 @@ const internalDatabaseStuckAfter = 2 * time.Minute
 type internalDatabaseStuckError struct {
 	reason string
 	err    error
+	// temporary is set when what is missing is a node that is down or cordoned
+	// and that will come back, not a configuration that cannot be met.
+	temporary bool
 }
 
 func (e *internalDatabaseStuckError) Error() string { return e.err.Error() }
@@ -846,7 +880,12 @@ func (r *NetEyeTenantReconciler) internalDatabaseStuck(ctx context.Context, tena
 					continue
 				}
 				message := fmt.Sprintf("the instance %s of the database cannot be scheduled: %s", pod.Name, condition.Message)
-				if instances := internal.EffectiveInstances(); instances > 1 {
+				instances := int(internal.EffectiveInstances())
+				switch r.nodesForInstances(ctx, instances) {
+				case nodesAreAway:
+					message += fmt.Sprintf(". The cluster has the %d nodes that the instances need, but some are not ready or not schedulable: the instance starts again when they are back", instances)
+					return &internalDatabaseStuckError{reason: "WaitingForNode", err: fmt.Errorf("%s", message), temporary: true}
+				case nodesAreMissing:
 					message += fmt.Sprintf(". With %d instances every one needs a node of its own: add nodes, or lower spec.database.internal.instances", instances)
 				}
 				return &internalDatabaseStuckError{reason: "InstanceUnschedulable", err: fmt.Errorf("%s", message)}
@@ -861,6 +900,12 @@ func (r *NetEyeTenantReconciler) internalDatabaseStuck(ctx context.Context, tena
 			if claim.Status.Phase != corev1.ClaimPending || node == "" || time.Since(claim.CreationTimestamp.Time) < internalDatabaseStuckAfter {
 				continue
 			}
+			if r.nodeIsAway(ctx, node) {
+				// The volume of this instance is local to a node that is down:
+				// it is bound again when the node is back, never moved.
+				message := fmt.Sprintf("the volume %s of the database is Pending on the node %s, which is not ready or not schedulable: the instance starts again when the node is back", claim.Name, node)
+				return &internalDatabaseStuckError{reason: "WaitingForNode", err: fmt.Errorf("%s", message), temporary: true}
+			}
 			message := fmt.Sprintf("the volume %s of the database is still Pending on the node %s", claim.Name, node)
 			if group := internal.EffectiveVolumeGroup(); group != "" {
 				message += fmt.Sprintf(": the volume group %s of spec.database.internal.volumeGroup must exist on every node that hosts an instance", group)
@@ -873,18 +918,6 @@ func (r *NetEyeTenantReconciler) internalDatabaseStuck(ctx context.Context, tena
 	return nil
 }
 
-// clusterReady reports whether CloudNativePG says that the Cluster is ready.
-func clusterReady(cluster *unstructured.Unstructured) bool {
-	conditions, _, _ := unstructured.NestedSlice(cluster.Object, "status", "conditions")
-	for _, item := range conditions {
-		condition, _ := item.(map[string]any)
-		if condition["type"] == "Ready" {
-			return condition["status"] == string(metav1.ConditionTrue)
-		}
-	}
-	return false
-}
-
 // tenantForInternalDatabaseObject maps a Cluster or a Database that the
 // operator made to the tenant of its namespace, whose name is the namespace.
 // The objects have no owner reference, so the controller cannot use Owns.
@@ -893,4 +926,90 @@ func tenantForInternalDatabaseObject(_ context.Context, object client.Object) []
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: object.GetNamespace(), Name: object.GetNamespace()}}}
+}
+
+// nodesVerdict tells whether the nodes of the cluster can host the instances.
+type nodesVerdict int
+
+const (
+	// nodesUnknown: the nodes could not be read.
+	nodesUnknown nodesVerdict = iota
+	// nodesAreAway: the cluster has enough nodes, and some are down or
+	// cordoned. A failure or a maintenance, which ends.
+	nodesAreAway
+	// nodesAreMissing: the cluster has fewer nodes than instances, up or not.
+	// The configuration cannot be met until someone adds nodes or lowers the
+	// number.
+	nodesAreMissing
+	// nodesAreEnough: the nodes are there and ready, and the instance waits for
+	// something else.
+	nodesAreEnough
+)
+
+// nodeTaintedAgainstPods reports whether the node refuses pods that tolerate
+// nothing, as the control plane does. The pods of the database tolerate nothing.
+func nodeTaintedAgainstPods(node *corev1.Node) bool {
+	for _, taint := range node.Spec.Taints {
+		if taint.Effect == corev1.TaintEffectNoSchedule || taint.Effect == corev1.TaintEffectNoExecute {
+			if taint.Key == corev1.TaintNodeNotReady || taint.Key == corev1.TaintNodeUnreachable || taint.Key == corev1.TaintNodeUnschedulable {
+				// What a failure or a cordon adds: the node is away, not a
+				// node that never takes the pods.
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+func nodeIsReady(node *corev1.Node) bool {
+	for _, condition := range node.Status.Conditions {
+		if condition.Type == corev1.NodeReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// nodesForInstances counts the nodes that can host a pod of the database: the
+// ones that do not refuse it for good (a control plane node does), up or not.
+// With at least as many as the instances and one of them away, a pod that
+// cannot be scheduled waits for it; with fewer, the cluster cannot host them at all.
+// The count is of nodes, not of failure domains, and it does not look at the
+// volume group: a node without it is a configuration error that the volume
+// reports on its own.
+func (r *NetEyeTenantReconciler) nodesForInstances(ctx context.Context, instances int) nodesVerdict {
+	nodes := &corev1.NodeList{}
+	if err := r.apiReader().List(ctx, nodes); err != nil {
+		return nodesUnknown
+	}
+	hosts, ready := 0, 0
+	for i := range nodes.Items {
+		node := &nodes.Items[i]
+		if nodeTaintedAgainstPods(node) {
+			continue
+		}
+		hosts++
+		if nodeIsReady(node) && !node.Spec.Unschedulable {
+			ready++
+		}
+	}
+	switch {
+	case hosts < instances:
+		return nodesAreMissing
+	case ready < hosts:
+		// A node is away, and the volume of the instance may be on it: a local
+		// volume holds its pod to the node that has it.
+		return nodesAreAway
+	}
+	return nodesAreEnough
+}
+
+// nodeIsAway reports whether the named node is down, cordoned or gone.
+func (r *NetEyeTenantReconciler) nodeIsAway(ctx context.Context, name string) bool {
+	node := &corev1.Node{}
+	if err := r.apiReader().Get(ctx, types.NamespacedName{Name: name}, node); err != nil {
+		return apierrors.IsNotFound(err)
+	}
+	return !nodeIsReady(node) || node.Spec.Unschedulable
 }
