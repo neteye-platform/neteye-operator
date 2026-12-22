@@ -47,6 +47,13 @@
       "minimumReleaseAge": null
     },
     {
+      "description": "PostgreSQL stays on its major: the records of the tenants live in it, and a new major is a migration that people plan, not an update. Minor releases follow, and the CloudNativePG release of the installer must support the image",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/cloudnative-pg/postgresql"],
+      "allowedVersions": "/^19\\./",
+      "minimumReleaseAge": "7 days"
+    },
+    {
       "description": "The Keycloak Operator must run the Keycloak release of the neteye-keycloak image, so its bump waits for that image. The release age leaves time for the OperatorHub catalog to publish the bundle, which the ClusterExtension resolves the pinned version from",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["quay.io/keycloak/keycloak-operator"],

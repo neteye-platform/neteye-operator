@@ -44,8 +44,9 @@ repos:
     rev: 57b21406f092110c18776e39b0bda50d37c945c8 # frozen: v2.4.3
     hooks:
       - id: codespell
-        # a file of base64 hashes, not prose
-        exclude: ^src/go\.sum$
+        # a file of base64 hashes, not prose, and the CRDs of CloudNativePG as
+        # its project publishes them
+        exclude: ^src/(go\.sum|controllers/testdata/cnpg/.*)$
 
   - repo: https://github.com/rhysd/actionlint
     rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # frozen: v1.7.12

@@ -36,6 +36,13 @@ type NetEyeComponents struct {
 	ClassisPackagesImage string
 	// Full image reference for the vulnerability management service container.
 	VulnerabilityManagementImage string
+	// Full image reference for the PostgreSQL of the Internal database of a
+	// tenant, a CloudNativePG operand image. Its major version is the one that
+	// the records of the tenants live in: a new major is a migration, not an
+	// update. It is a standard image, not a system one: the system images
+	// carry the Barman Cloud binaries of the in-core backup of CloudNativePG,
+	// which the project deprecates and which the operator does not use.
+	PostgreSQLImage string
 }
 
 // NetEyeSecretKeySelector identifies one key inside a Secret in the NetEye CR
@@ -580,6 +587,7 @@ var netEyeVersionMap = map[string]NetEyeComponents{
 		ClassisServerImage:           "ghcr.io/neteye-platform/classis-server:0.7.0@sha256:a0a8dc8ae89c8b0ea343568140713f1237b8c3126d6c76107e6b88a02e6e84d6",
 		ClassisPackagesImage:         "ghcr.io/neteye-platform/classis-packages:0.7.0@sha256:304e2b56041b296b468e94b90748915a9c2bcc942070e57ce182c12ec6685968",
 		VulnerabilityManagementImage: "ghcr.io/neteye-platform/vulnerability-management:0.1.0@sha256:9dca0dfbdb2775fb6999ed819dffdbd28539faa5da7e49a0a4bf6d1504f9a0b9",
+		PostgreSQLImage:              "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:3cf030e4f55fe5cc8f1ca8b8cd8ae0de8f6a3e532500a6d6e4c13131e99f559c",
 	},
 }
 
@@ -594,6 +602,7 @@ const (
 	RelatedImageClassisServerEnv           = "RELATED_IMAGE_CLASSIS_SERVER"
 	RelatedImageClassisPackagesEnv         = "RELATED_IMAGE_CLASSIS_PACKAGES"
 	RelatedImageVulnerabilityManagementEnv = "RELATED_IMAGE_VULNERABILITY_MANAGEMENT"
+	RelatedImagePostgreSQLEnv              = "RELATED_IMAGE_POSTGRESQL"
 	// DefaultCABundleConfigMapName and DefaultCABundleKey select the optional
 	// CA bundle when spec.caBundle is unset.
 	DefaultCABundleConfigMapName = "neteye-ca-bundle"
@@ -617,6 +626,7 @@ var operandImages = []struct {
 	{"neteye-classis-server", RelatedImageClassisServerEnv, func(c *NetEyeComponents) *string { return &c.ClassisServerImage }},
 	{"neteye-classis-packages", RelatedImageClassisPackagesEnv, func(c *NetEyeComponents) *string { return &c.ClassisPackagesImage }},
 	{"neteye-vulnerability-management", RelatedImageVulnerabilityManagementEnv, func(c *NetEyeComponents) *string { return &c.VulnerabilityManagementImage }},
+	{"neteye-postgresql", RelatedImagePostgreSQLEnv, func(c *NetEyeComponents) *string { return &c.PostgreSQLImage }},
 }
 
 // RelatedImageEnv names the variable that overrides one operand image of a

@@ -690,3 +690,24 @@ func TestRenovateUpdatesTheClassisImagesTogether(t *testing.T) {
 		t.Errorf("Renovate groups the Classis Server image as %q and the Packages image as %q, want one fixed groupSlug", server, packages)
 	}
 }
+
+func TestEveryOperandImageOfTheCurrentLineIsPinnedByDigest(t *testing.T) {
+	components := netEyeVersionMap[CurrentNetEyeVersion]
+	for _, image := range []string{components.PostgreSQLImage, components.ClassisServerImage, components.VulnerabilityManagementImage} {
+		if !strings.Contains(image, "@sha256:") {
+			t.Errorf("image %q is not pinned by digest", image)
+		}
+	}
+	if !strings.HasPrefix(components.PostgreSQLImage, "ghcr.io/cloudnative-pg/postgresql:19.") {
+		t.Errorf("PostgreSQL image = %q, want the 19 major that the records of the tenants live in", components.PostgreSQLImage)
+	}
+	var found bool
+	for _, image := range RelatedImages() {
+		if image.EnvName == RelatedImageEnv(RelatedImagePostgreSQLEnv, CurrentNetEyeVersion) && image.Image == components.PostgreSQLImage {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("the bundle does not advertise the PostgreSQL image")
+	}
+}

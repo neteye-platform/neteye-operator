@@ -406,16 +406,17 @@ func TestNetEyeTenantDeletionRemovesTheRDPAccessThatTheGarbageCollectorLeaves(t 
 	}
 }
 
-// Every tenant has a Gateway, also without a service: it has the listener of
-// the domain of the tenant.
-func TestNetEyeTenantWithoutAlyvixHasAGatewayWithTheListenerOfTheTenantOnly(t *testing.T) {
+// Every tenant has a Gateway, also without an optional module: it has the
+// listener of the domain of the tenant, and the one of the Classis Server,
+// which every tenant runs.
+func TestNetEyeTenantWithoutAlyvixHasAGatewayWithTheListenersOfTheTenantAndTheServer(t *testing.T) {
 	r, c := newTenantReconcilerWithRDP(t, append(readyRDPCA(testTenant), plainNamespace(testTenant), alyvixTenant(testTenant, false), rdpNetEye())...)
 	reconcileTenant(t, r)
 
 	gateway := requireExists(context.Background(), t, c, gatewayGVK, testTenant, tenantgateway.GatewayName)
 	listeners, _, _ := unstructured.NestedSlice(gateway.Object, "spec", "listeners")
-	if len(listeners) != 1 || listeners[0].(map[string]any)["name"] != tenantgateway.TenantListenerName || listeners[0].(map[string]any)["hostname"] != tenantgateway.Domain(testTenant) {
-		t.Errorf("listeners = %v, want only the listener of the tenant on %s", listeners, tenantgateway.Domain(testTenant))
+	if len(listeners) != 2 || listeners[0].(map[string]any)["name"] != tenantgateway.TenantListenerName || listeners[0].(map[string]any)["hostname"] != tenantgateway.Domain(testTenant) || listeners[1].(map[string]any)["name"] != classisServerGatewayService {
+		t.Errorf("listeners = %v, want the listener of the tenant on %s and the one of the server", listeners, tenantgateway.Domain(testTenant))
 	}
 }
 

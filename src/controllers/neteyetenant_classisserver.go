@@ -25,10 +25,6 @@ import (
 const (
 	classisServerComponentID componentID = "classis-server"
 
-	// classisServerDatabaseNotDeployedReason is the reason of the server on a
-	// database of type Internal, which the operator does not deploy yet.
-	classisServerDatabaseNotDeployedReason = "DatabaseNotDeployed"
-
 	// classisServerName names the Deployment, the Service, the ConfigMap and the
 	// policy of the server, and is the host label of its DNS name.
 	classisServerName = "classis-server"
@@ -93,7 +89,10 @@ func classisServerSelector() map[string]string {
 // password of the server on the PostgreSQL of the tenant, which dbConnection
 // names.
 func classisServerDBCredentials(tenant *neteye.NetEyeTenant) (username, password neteye.NetEyeSecretKeySelector) {
-	if connection := tenant.Spec.ClassisServer.DBConnection; connection != nil && connection.UsernameSecret != nil && connection.PasswordSecret != nil {
+	if internalDatabaseRuns(tenant) {
+		return internalDatabaseCredentials(internalDatabaseService{Name: classisServerName, Database: tenant.Spec.EffectiveClassisServer().EffectiveDBName()})
+	}
+	if connection := tenant.Spec.EffectiveClassisServer().DBConnection; connection != nil && connection.UsernameSecret != nil && connection.PasswordSecret != nil {
 		return *connection.UsernameSecret, *connection.PasswordSecret
 	}
 	return neteye.NetEyeSecretKeySelector{}, neteye.NetEyeSecretKeySelector{}
@@ -161,11 +160,11 @@ type classisServerPostgres struct {
 // revokedSigners are the Package Signers the server refuses. The server reads
 // its Packages from the repository directory that the init container fills.
 func classisServerFileOf(tenant *neteye.NetEyeTenant, revokedSigners []string) classisServerFile {
-	spec := tenant.Spec.ClassisServer
+	spec := tenant.Spec.EffectiveClassisServer()
 	database := tenantDatabaseEndpointOf(tenant)
 	logFormat := spec.LogFormat
 	if logFormat == "" {
-		logFormat = "json"
+		logFormat = neteye.DefaultClassisServerLogFormat
 	}
 	return classisServerFile{
 		Listen:   fmt.Sprintf("0.0.0.0:%d", classisServerAgentPort),
@@ -266,7 +265,7 @@ func secretKeyVolume(name string, key neteye.NetEyeSecretKeySelector, path strin
 // copies from its image and the server reads. The server keeps its records in
 // PostgreSQL and writes nothing into the repository.
 func classisServerDeployment(tenant *neteye.NetEyeTenant, image, packagesImage, configVersion, secretsVersions string) *appsv1.Deployment {
-	spec := tenant.Spec.ClassisServer
+	spec := tenant.Spec.EffectiveClassisServer()
 	database := tenantDatabaseEndpointOf(tenant)
 	username, password := classisServerDBCredentials(tenant)
 	labels := classisServerSelector()
@@ -417,7 +416,7 @@ func anyPeerPorts(ports []any) map[string]any {
 // labels and the port of the resolver differ between distributions, and the
 // server resolves the host of the database before it connects.
 func classisServerNetworkPolicySpec(tenant *neteye.NetEyeTenant) map[string]any {
-	network := tenant.Spec.ClassisServer.Network
+	network := tenant.Spec.EffectiveClassisServer().Network
 	ingress := []any{anyPeerPorts(resources.NetworkPolicyPorts("TCP", classisServerAgentPort))}
 	if len(network.AdminIngressCIDRs) > 0 {
 		ingress = append(ingress, map[string]any{"from": cidrPeers(network.AdminIngressCIDRs), "ports": resources.NetworkPolicyPorts("TCP", classisServerAdminPort)})
@@ -433,40 +432,23 @@ func classisServerNetworkPolicySpec(tenant *neteye.NetEyeTenant) map[string]any 
 }
 
 // classisServerComponents returns the lifecycle node and the operation of the
-// server. Every tenant has them, so that the server needs no new node when it
-// runs on a database of type Internal too. On a database of type External the
-// server comes after the namespace alone: the database is External, so there
-// is nothing else to wait for. The server does not wait for the Gateway of the
-// tenant, so its workload starts while the Gateway gets ready, but it runs
-// after it, so its route moves in the same pass to a Gateway that the pass
-// creates or renames, as the route of the RDP access does.
+// server. It waits for the namespace and for the database of the tenant, which
+// is ready at once when the database is External. The server does not wait for
+// the Gateway of the tenant, so its workload starts while the Gateway gets
+// ready, but it runs after it, so its route moves in the same pass to a Gateway
+// that the pass creates or renames, as the route of the RDP access does.
 func (r *NetEyeTenantReconciler) classisServerComponents(ctx context.Context, tenant *neteye.NetEyeTenant) ([]lifecycleNode, map[componentID]componentOperation) {
-	node := lifecycleNode{ID: classisServerComponentID, After: []componentID{tenantGatewayComponentID}}
-	if classisServerRuns(tenant) {
-		node.Dependencies = []componentID{tenantNamespaceComponentID}
-	}
+	node := lifecycleNode{ID: classisServerComponentID, Dependencies: []componentID{tenantNamespaceComponentID, tenantDatabaseComponentID}, After: []componentID{tenantGatewayComponentID}}
 	return []lifecycleNode{node},
 		map[componentID]componentOperation{classisServerComponentID: func() (componentResult, error) { return r.reconcileClassisServer(ctx, tenant) }}
 }
 
-// classisServerRuns reports whether the operator runs the server of the
-// tenant: only on a database of type External, because the operator does not
-// deploy the database of type Internal yet. The type changes only from
-// Internal to External, so a server never has to stop.
-func classisServerRuns(tenant *neteye.NetEyeTenant) bool {
-	return tenant.Spec.EffectiveDatabaseType() == neteye.TenantDatabaseExternal
-}
-
 // reconcileClassisServer applies the route, the configuration, the Service, the
 // network policy and the Deployment of the server, then reports the state of
-// the Deployment and of the route. On a database of type Internal it applies
-// nothing. A route that fails does not stop the workload, so that a running
+// the Deployment and of the route. A route that fails does not stop the workload, so that a running
 // server still gets a new list of revoked Package Signers: the pass applies the
 // workload, then reports the route error.
 func (r *NetEyeTenantReconciler) reconcileClassisServer(ctx context.Context, tenant *neteye.NetEyeTenant) (componentResult, error) {
-	if !classisServerRuns(tenant) {
-		return readyResult(classisServerComponentID, classisServerDatabaseNotDeployedReason, "The Classis Server runs only on a database of type External: the operator does not deploy the database of type Internal yet")
-	}
 	if errors := neteye.ValidateClassisServer(tenant); len(errors) > 0 {
 		err := errors.ToAggregate()
 		return degradedResult(classisServerComponentID, "InvalidSpec", err.Error(), r.failureRequeue(), err)
@@ -606,7 +588,7 @@ func classisServerHostname(tenant *neteye.NetEyeTenant) string {
 // plane. The server knows the base path, so the route does not rewrite it.
 func classisServerRouteRules(tenant *neteye.NetEyeTenant) []any {
 	return []any{map[string]any{
-		"matches":     []any{map[string]any{"path": map[string]any{"type": "PathPrefix", "value": tenant.Spec.ClassisServer.EffectiveBasePath()}}},
+		"matches":     []any{map[string]any{"path": map[string]any{"type": "PathPrefix", "value": tenant.Spec.EffectiveClassisServer().EffectiveBasePath()}}},
 		"backendRefs": []any{resources.HTTPRouteServiceBackend(classisServerName, classisServerAgentPort)},
 	}}
 }
@@ -638,7 +620,7 @@ func (r *NetEyeTenantReconciler) classisServerRouteResult(ctx context.Context, t
 	if !ready {
 		return progressingResult(classisServerComponentID, "RouteNotReady", message, r.progressingRequeue())
 	}
-	return readyResult(classisServerComponentID, "Available", fmt.Sprintf("The Classis Server is ready on https://%s%s", classisServerHostname(tenant), tenant.Spec.ClassisServer.EffectiveBasePath()))
+	return readyResult(classisServerComponentID, "Available", fmt.Sprintf("The Classis Server is ready on https://%s%s", classisServerHostname(tenant), tenant.Spec.EffectiveClassisServer().EffectiveBasePath()))
 }
 
 // classisServerSecretKeys names every Secret key the pod of the server mounts
@@ -647,7 +629,7 @@ func (r *NetEyeTenantReconciler) classisServerRouteResult(ctx context.Context, t
 func classisServerSecretKeys(tenant *neteye.NetEyeTenant) []neteye.NetEyeSecretKeySelector {
 	username, password := classisServerDBCredentials(tenant)
 	return []neteye.NetEyeSecretKeySelector{
-		{Name: classisServerAdminUsersSecret(tenant.Spec.ClassisServer), Key: classisServerAdminUsersKey},
+		{Name: classisServerAdminUsersSecret(tenant.Spec.EffectiveClassisServer()), Key: classisServerAdminUsersKey},
 		username,
 		password,
 		tenantDatabaseEndpointOf(tenant).CASecret,

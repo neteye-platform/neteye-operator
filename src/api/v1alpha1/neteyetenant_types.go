@@ -101,18 +101,20 @@ type NetEyeTenantSpec struct {
 
 	// Database is the PostgreSQL of the tenant, shared by the services of the
 	// tenant that need one: each service has a database and a role of its own
-	// on it. The default is a database of type Internal. The type can change
-	// only from Internal to External, while Internal deploys nothing: moving
-	// the records to another PostgreSQL is a migration, not an edit.
+	// on it. The default is a database of type Internal, which the operator
+	// runs in the namespace of the tenant. The type can change only from
+	// Internal to External, and the operator does not move the records: that
+	// is a migration, not an edit.
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:default={}
 	Database *TenantDatabaseSpec `json:"database,omitempty"`
 
 	// ClassisServer holds the settings of the Classis Server of the tenant. It
-	// does not turn the server on: the type of the database does. The operator
-	// runs the server on a database of type External, which needs this field
-	// for the credentials of the server. On a database of type Internal the
-	// operator does not run the server yet, and this field must not be set.
+	// does not turn the server on: the operator always runs it, on the
+	// database of the tenant. On a database of type External this field is
+	// required, for the credentials of the server. On a database of type
+	// Internal it is optional, and dbConnection must not name credentials: the
+	// operator creates the role of the server and its password.
 	// +kubebuilder:validation:Optional
 	ClassisServer *NetEyeClassisServerSpec `json:"classisServer,omitempty"`
 
@@ -139,14 +141,11 @@ const (
 // asset module of the tenant create the clients that call it.
 type NetEyeVulnerabilityManagementSpec struct {
 	// Enabled enables the module for the tenant. Disabling it removes what the
-	// operator created for it and leaves the Secrets that people provided.
-	//
-	// For now the module also needs a database of type External: while the
-	// database of the tenant is of type Internal, the default, which the
-	// operator does not deploy yet, the module is treated as disabled even if
-	// enabled is true.
+	// operator created for it and leaves the Secrets that people provided. On
+	// a database of type Internal the operator also leaves the database and
+	// the role of the module, with their records.
 	// +kubebuilder:default=false
-	Enabled bool `json:"enabled"` // TEMPORARY(vm-internal-database): remove the last paragraph of the comment above.
+	Enabled bool `json:"enabled"`
 
 	// Replicas is the number of service replicas to deploy.
 	// +kubebuilder:validation:Optional
@@ -156,10 +155,14 @@ type NetEyeVulnerabilityManagementSpec struct {
 
 	// DBConnection is how the service connects to the PostgreSQL of the tenant:
 	// the host, the port and the CA come from spec.database, which the module
-	// needs. The database and its role must exist: the operator creates nothing
-	// on the PostgreSQL. The role must not be a superuser, because row-level
-	// security does not apply to superusers, and it must be able to create
-	// tables in the database, because the service migrates its schema.
+	// needs. On a database of type External the database and its role must
+	// exist, the operator creates nothing on the PostgreSQL, and
+	// usernameSecret and passwordSecret are required. The role must not be a
+	// superuser, because row-level security does not apply to superusers, and
+	// it must be able to create tables in the database, because the service
+	// migrates its schema. On a database of type Internal the operator creates
+	// the database and the role, which owns it, and the two Secrets must not
+	// be set.
 	// +kubebuilder:validation:Optional
 	DBConnection *VulnerabilityManagementDBConnectionSpec `json:"dbConnection,omitempty"`
 
@@ -175,18 +178,7 @@ type NetEyeVulnerabilityManagementSpec struct {
 // VulnerabilityManagementEnabled reports whether the vulnerability management
 // feature module is enabled for the tenant.
 func (s *NetEyeTenantSpec) VulnerabilityManagementEnabled() bool {
-	if s == nil || s.VulnerabilityManagement == nil || !s.VulnerabilityManagement.Enabled {
-		return false
-	}
-	// TEMPORARY(vm-internal-database) BEGIN: the operator does not deploy the
-	// Internal database yet, so the module does not run on it. Remove this
-	// block with the Internal database; see
-	// neteyetenant_vulnerability_management_internal_database.go.
-	if s.VulnerabilityManagementIgnoredForInternalDatabase() {
-		return false
-	}
-	// TEMPORARY(vm-internal-database) END
-	return true
+	return s != nil && s.VulnerabilityManagement != nil && s.VulnerabilityManagement.Enabled
 }
 
 // EffectiveReplicas returns the replica count, applying the default for
@@ -394,6 +386,15 @@ func (s *NetEyeTenantSpec) EffectiveUseProcedureGates() bool {
 	return s == nil || s.UseProcedureGates == nil || *s.UseProcedureGates
 }
 
+// EffectiveInternalDatabase returns the settings of the Internal database,
+// applying the defaults for an unset spec.database.internal.
+func (s *NetEyeTenantSpec) EffectiveInternalDatabase() *TenantInternalDatabaseSpec {
+	if s == nil || s.Database == nil || s.Database.Internal == nil {
+		return &TenantInternalDatabaseSpec{}
+	}
+	return s.Database.Internal
+}
+
 // EffectiveDatabaseType returns the type of the database of the tenant,
 // applying the default for objects that bypassed admission defaulting.
 func (s *NetEyeTenantSpec) EffectiveDatabaseType() TenantDatabaseType {
@@ -435,8 +436,8 @@ type NetEyeTenantStatus struct {
 	// every tenant has completed its version.
 	CurrentVersion string `json:"currentVersion,omitempty"`
 
-	// ServicesStatus reports observed state for the Gateway, the RDP access and
-	// the vulnerability management of the tenant, in the same form as the services of the NetEye resource.
+	// ServicesStatus reports observed state for the Gateway, the RDP access, the
+	// database and the vulnerability management of the tenant, in the same form as the services of the NetEye resource.
 	// A reconciliation that stops before it reaches them reports them as
 	// Unknown.
 	ServicesStatus NetEyeTenantServicesStatus `json:"servicesStatus,omitempty"`
@@ -457,6 +458,12 @@ type NetEyeTenantServicesStatus struct {
 	// feature module and the operator has removed the RDP access. While the
 	// removal fails, it is Failed.
 	Alyvix *NetEyeAlyvixStatus `json:"alyvix,omitempty"`
+
+	// Database reports the observed state of the Internal database: its
+	// CloudNativePG Cluster, and the databases and the roles of the services.
+	// It is Failed while CloudNativePG is not installed in the cluster. It is
+	// Disabled while the database of the tenant is of type External.
+	Database *NetEyeServiceStatus `json:"database,omitempty"`
 
 	// VulnerabilityManagement reports the observed state of the vulnerability
 	// management service: its Deployment, and its route on the Gateway of the

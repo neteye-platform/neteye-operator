@@ -5,6 +5,7 @@ package v1alpha1
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 
@@ -97,7 +98,8 @@ func TestNetEyeTenantAlyvixEnabledAndEffectiveRDPPorts(t *testing.T) {
 
 // TestGeneratedCRDHasNoImageNorObjectStore keeps out of the spec the images,
 // which come from the operator for the NetEye version, and an object store: the
-// Classis Server keeps its artifacts in its pod.
+// Classis Server keeps its artifacts in its pod. The number of instances of the
+// Internal database is a field of the spec on purpose: spec.database.internal.instances.
 func TestGeneratedCRDHasNoImageNorObjectStore(t *testing.T) {
 	data, err := os.ReadFile("../../config/crd/bases/neteye.cloud_neteyetenants.yaml")
 	if err != nil {
@@ -132,7 +134,7 @@ func TestGeneratedCRDHasNoImageNorObjectStore(t *testing.T) {
 	}
 	schema := versions[0].(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any)
 	walk(schema["properties"].(map[string]any)["spec"])
-	for _, field := range []string{"image", "imageName", "instances", "hostname", "blobs", "objectStorage", "provider"} {
+	for _, field := range []string{"image", "imageName", "hostname", "blobs", "objectStorage", "provider"} {
 		if properties[field] {
 			t.Errorf("generated CRD still has the field %q", field)
 		}
@@ -208,5 +210,46 @@ func TestTenantExternalDatabaseEffectivePort(t *testing.T) {
 	}
 	if got := (&TenantExternalDatabaseSpec{Port: 6432}).EffectivePort(); got != 6432 {
 		t.Errorf("set port = %d, want 6432", got)
+	}
+}
+
+// The defaults that EffectiveClassisServer gives a tenant without
+// spec.classisServer are those of the CRD, which the API server applies to one
+// with it.
+func TestEffectiveClassisServerHasTheDefaultsOfTheCRD(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", "bases", "neteye.cloud_neteyetenants.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd struct {
+		Spec struct {
+			Versions []struct {
+				Schema struct {
+					OpenAPIV3Schema struct {
+						Properties struct {
+							Spec struct {
+								Properties struct {
+									ClassisServer struct {
+										Properties map[string]struct {
+											Default any `json:"default"`
+										} `json:"properties"`
+									} `json:"classisServer"`
+								} `json:"properties"`
+							} `json:"spec"`
+						} `json:"properties"`
+					} `json:"openAPIV3Schema"`
+				} `json:"schema"`
+			} `json:"versions"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(data, &crd); err != nil {
+		t.Fatal(err)
+	}
+	properties := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties.Spec.Properties.ClassisServer.Properties
+	server := (&NetEyeTenantSpec{}).EffectiveClassisServer()
+	for field, got := range map[string]string{"basePath": server.BasePath, "logLevel": server.LogLevel, "logFormat": server.LogFormat} {
+		if want := properties[field].Default; want != got {
+			t.Errorf("%s: EffectiveClassisServer gives %q, the CRD defaults to %v", field, got, want)
+		}
 	}
 }

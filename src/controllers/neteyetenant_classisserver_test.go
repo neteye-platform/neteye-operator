@@ -587,10 +587,11 @@ func TestClassisServerKeepsItsPodWhileASecretIsMissing(t *testing.T) {
 	}
 }
 
-// On a database of type Internal the operator runs no server: the tenant
-// gets no Deployment, Service, ConfigMap or Secret of the server, and the
-// component is ready with the reason that says why.
-func TestClassisServerOnInternalDatabaseDeploysNothing(t *testing.T) {
+// On a database of type Internal the server waits for the database of the
+// tenant, and then runs on it with the role that the operator made for it: the
+// endpoint is the Service of the primary and the CA that CloudNativePG made,
+// and the credentials are the Secret that the operator generated.
+func TestClassisServerOnInternalDatabaseRunsOnTheOperatorDatabase(t *testing.T) {
 	for name, database := range map[string]*neteye.TenantDatabaseSpec{
 		"database unset": nil,
 		"type unset":     {},
@@ -599,48 +600,64 @@ func TestClassisServerOnInternalDatabaseDeploysNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			tenant := tenantResource()
 			tenant.Spec.Database = database
-			r, c := newTenantReconciler(t, plainNamespace(testTenant), tenant, netEyeResource())
+			r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenant, netEyeResource())
 			reconcileTenant(t, r)
 			ctx := context.Background()
 			key := types.NamespacedName{Namespace: testTenant, Name: classisServerName}
-			for kind, object := range map[string]client.Object{"Deployment": &appsv1.Deployment{}, "Service": &corev1.Service{}, "ConfigMap": &corev1.ConfigMap{}} {
-				if err := c.Get(ctx, key, object); err == nil {
-					t.Errorf("the %s of the server exists on a database of type Internal", kind)
+			if err := c.Get(ctx, key, &appsv1.Deployment{}); err == nil {
+				t.Fatal("the server runs before its database is ready")
+			}
+			if state, _ := tenantComponentState(t, c, tenantDatabaseComponentID); state != "waiting" {
+				t.Fatalf("database is %q, want waiting for CloudNativePG", state)
+			}
+			makeInternalDatabaseReady(t, c)
+			reconcileTenant(t, r)
+
+			deployment := &appsv1.Deployment{}
+			if err := c.Get(ctx, key, deployment); err != nil {
+				t.Fatalf("the server does not run on the database of the operator: %v", err)
+			}
+			config := &corev1.ConfigMap{}
+			if err := c.Get(ctx, key, config); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{`host = "neteye-database-rw.` + testTenant + `.svc"`, "port = 5432", `dbname = "classis"`} {
+				if !strings.Contains(config.Data[classisServerConfigFile], want) {
+					t.Errorf("configuration of the server lacks %q:\n%s", want, config.Data[classisServerConfigFile])
+				}
+			}
+			container := deployment.Spec.Template.Spec.Containers[0]
+			if env := envNamed(container, classisServerEnvPrefix+"DATABASE__POSTGRES__USER"); env == nil || env.ValueFrom.SecretKeyRef.Name != "classis-server-db" || env.ValueFrom.SecretKeyRef.Key != "username" {
+				t.Errorf("database user = %+v, want the key username of the Secret classis-server-db", env)
+			}
+			for _, volume := range deployment.Spec.Template.Spec.Volumes {
+				if volume.Name == "db-ca" && volume.Secret.SecretName != "neteye-database-ca" {
+					t.Errorf("CA volume reads the Secret %q, want neteye-database-ca", volume.Secret.SecretName)
+				}
+				if volume.Name == "db-password" && volume.Secret.SecretName != "classis-server-db" {
+					t.Errorf("password volume reads the Secret %q, want classis-server-db", volume.Secret.SecretName)
 				}
 			}
 			for _, secret := range []string{classisServerAdminSecretName, classisServerAdminUsersSecretName} {
-				if err := c.Get(ctx, types.NamespacedName{Namespace: testTenant, Name: secret}, &corev1.Secret{}); err == nil {
-					t.Errorf("the Secret %s exists on a database of type Internal", secret)
+				if err := c.Get(ctx, types.NamespacedName{Namespace: testTenant, Name: secret}, &corev1.Secret{}); err != nil {
+					t.Errorf("the Secret %s of the generated administrator is missing: %v", secret, err)
 				}
-			}
-			result, err := r.reconcileClassisServer(ctx, getTenant(t, c, testTenant, testTenant))
-			if err != nil || result.State != componentStateReady || result.Reason != classisServerDatabaseNotDeployedReason {
-				t.Errorf("server = %+v, %v; want ready with reason %s", result, err, classisServerDatabaseNotDeployedReason)
 			}
 		})
 	}
 }
 
-// Every tenant has the node of the server, so that the server needs no new
-// node when it runs on a database of type Internal too. On a database of type
-// External it waits for the namespace alone: the database is External, so
-// nothing else in the cluster has to become ready first. On a database of type
-// Internal it waits for nothing, because it applies nothing.
-func TestClassisServerNodeDependsOnTheDatabaseType(t *testing.T) {
+// The server comes after the namespace and the database of the tenant, on
+// every type of database: an External database is ready at once. It runs after
+// the Gateway, so its route moves in the pass that renames the Gateway.
+func TestClassisServerNodeWaitsForTheDatabase(t *testing.T) {
 	r := &NetEyeTenantReconciler{}
-	internal := tenantResource()
-	for name, tc := range map[string]struct {
-		tenant *neteye.NetEyeTenant
-		want   []componentID
-	}{
-		"External": {classisServerTenant(), []componentID{tenantNamespaceComponentID}},
-		"Internal": {internal, nil},
-	} {
-		nodes, operations := r.classisServerComponents(context.Background(), tc.tenant)
-		if len(nodes) != 1 || nodes[0].ID != classisServerComponentID || !reflect.DeepEqual(nodes[0].Dependencies, tc.want) {
-			t.Errorf("%s: server nodes = %+v, want one node depending on %v", name, nodes, tc.want)
+	for name, tenant := range map[string]*neteye.NetEyeTenant{"External": classisServerTenant(), "Internal": tenantResource()} {
+		nodes, operations := r.classisServerComponents(context.Background(), tenant)
+		want := []componentID{tenantNamespaceComponentID, tenantDatabaseComponentID}
+		if len(nodes) != 1 || nodes[0].ID != classisServerComponentID || !reflect.DeepEqual(nodes[0].Dependencies, want) {
+			t.Errorf("%s: server nodes = %+v, want one node depending on %v", name, nodes, want)
 		}
-		// The route of the server moves in the pass that renames the Gateway.
 		if len(nodes) == 1 && !reflect.DeepEqual(nodes[0].After, []componentID{tenantGatewayComponentID}) {
 			t.Errorf("%s: server runs after %v, want after the Gateway of the tenant", name, nodes[0].After)
 		}
@@ -732,7 +749,7 @@ func TestClassisServerMountsNoAgentKeyNorTLSNorObjectStore(t *testing.T) {
 func TestClassisServerWaitingComponentsAreRequeuedQuickly(t *testing.T) {
 	tenant := classisServerTenant()
 	objects := append([]client.Object{plainNamespace(testTenant), tenant, netEyeResource()}, externalSecrets()...)
-	r, _ := newTenantReconciler(t, objects...)
+	r, _ := newTenantReconcilerWithSlowRollout(t, objects...)
 	result, err := r.Reconcile(context.Background(), requestFor(&neteye.NetEyeTenant{ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: testTenant}}))
 	if err != nil {
 		t.Fatalf("reconcile tenant: %v", err)
@@ -888,15 +905,15 @@ func acceptClassisServerRoute(t *testing.T, c client.Client) {
 	}
 }
 
-// The Gateway of the tenant has the listener of the Agent plane while the server
-// runs, that is on a database of type External.
+// The Gateway of the tenant has the listener of the Agent plane: the server
+// runs on every type of database.
 func TestClassisServerHasAListenerOnTheGatewayOfTheTenant(t *testing.T) {
 	for name, tc := range map[string]struct {
 		tenant *neteye.NetEyeTenant
 		want   bool
 	}{
 		"External": {classisServerTenant(), true},
-		"Internal": {tenantResource(), false},
+		"Internal": {tenantResource(), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, c := newTenantReconcilerWithRDP(t, classisServerGatewayObjects(tc.tenant)...)

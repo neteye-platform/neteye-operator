@@ -146,6 +146,8 @@ spec:
     dbConnection:
       usernameSecret: {name: vm-db, key: username}
       passwordSecret: {name: vm-db, key: password}
+  # With the default database, of type Internal, drop dbConnection above: the
+  # operator creates the database and the role. This is an External one.
   database:
     type: External
     external:
@@ -165,25 +167,17 @@ spec:
   operator: the collector client of a space by `neteye satellite config create`
   for a satellite that enables the collector, and the client of the GLPI plugin
   by the tenant setup where GLPI is present. Keycloak generates their secrets.
-<!-- TEMPORARY(vm-internal-database) BEGIN: remove this note with the rule.
-     The steps are in the header of
-     neteyetenant_vulnerability_management_internal_database.go -->
-- **Only on an External database, for now.** The operator does not deploy the
-  Internal database yet, and `spec.database` is of type `Internal` unless the
-  tenant says otherwise. While it is, the module is treated as disabled even
-  if `spec.vulnerabilityManagement.enabled` is `true`: nothing is deployed for
-  it, what an earlier run deployed is removed, and the component of the tenant
-  says why. The CR is not rewritten, and the webhook does not refuse it, so
-  the module starts once `spec.database.type` is `External`.
-<!-- TEMPORARY(vm-internal-database) END -->
 - **The database is the one of the tenant.** The module needs
-  `spec.database` (type `External`: host, port and the Secret key with the CA
-  that signs the server certificate), which the operator does not provision yet.
+  `spec.database`. With type `Internal` the operator creates the database
+  `dbName` and its role, and the module uses the CA that CloudNativePG made.
+  With type `External` it needs the host, the port and the Secret key with the CA
+  that signs the server certificate, and the operator provisions nothing.
   The service always connects with TLS and verifies the certificate and the
   host name (`verify-full`). `spec.vulnerabilityManagement.dbConnection` names
   the database (`dbName`, default `vulnerability_management`) and the Secret
   keys that hold the user name and the password (`usernameSecret`,
-  `passwordSecret`, both required while the module is enabled), so they may
+  `passwordSecret`, both required while the module is enabled on an `External`
+  database, and refused on an `Internal` one), so they may
   contain any character and are never written to the pod spec: the pod reads
   them from the Secrets. The role must not be a superuser, because row-level
   security does not apply to superusers. The pods restart when one of the
@@ -266,13 +260,56 @@ With `spec.gateway.managed: false`, in the `NetEye` resource or in the
 tenant that need one; each service has a database and a role of its own on
 it. The type says who runs it:
 
-- `Internal`, the default: a PostgreSQL in the cluster that the operator will
-  run. The operator does not deploy it yet, so a tenant of type `Internal`
-  has no database.
+- `Internal`, the default: a PostgreSQL that the operator runs in the
+  namespace of the tenant with [CloudNativePG](https://cloudnative-pg.io): one
+  instance, with one volume of the default StorageClass of the cluster. Each
+  service gets a database and a role of its own, with a password that the
+  operator generates once, in the Secret `<service>-db` (`classis-server-db`,
+  `vulnerability-management-db`) of the namespace.
 - `External`: a PostgreSQL that someone else runs.
 
+The PostgreSQL image comes from the release data of the NetEye line, pinned by
+digest, like the other operands (`RELATED_IMAGE_POSTGRESQL_<line>`, for example
+`_4_52`, overrides it): it is a standard image (the system ones carry the Barman
+Cloud binaries of the in-core backup, which CloudNativePG deprecates) of the
+major 19, and a new major is a migration, not an update. The release of
+CloudNativePG that the installer installs must support it.
+
+CloudNativePG, with its CRDs, must be installed before the operator, in the
+namespace `cnpg-system` (the installer does it). Without it the tenant is
+`Failed`, and `status.servicesStatus.database` says that CloudNativePG is not
+installed. The operator watches the CloudNativePG resources only if the CRDs
+exist when it starts, so restart it after you install CloudNativePG.
+
 Every tenant has `spec.database`; when you do not set it, it is
-`{type: Internal}`. An `External` database is set like this:
+`{type: Internal}`. The size of the volume of an `Internal` database is set
+like this, and the default is `10Gi`:
+
+```yaml
+spec:
+  database:
+    type: Internal
+    internal:
+      # It can grow, if the StorageClass allows it, and never shrink.
+      storageSize: 20Gi
+      # Optional, 1 to 5, default 1. With 1 there is no failover. With more,
+      # the instances run on different nodes (the cluster needs one node for
+      # each, else the database is Degraded) and each has a volume of
+      # storageSize. It can grow and shrink after the creation.
+      instances: 2
+      # Optional. Empty means the default StorageClass of the cluster. A
+      # name is another StorageClass, which must exist: if it does not, the
+      # database is Degraded. It cannot change later.
+      # storageClassName: longhorn
+      # Optional. When set, the operator creates a StorageClass of NetEye
+      # (OpenEBS LVM, on this volume group, XFS, expandable), named
+      # storageClassName or, when that is empty, <tenant>-database,
+      # and keeps it when the tenant is deleted. Use it for the default
+      # StorageClass of NetEye on another volume group.
+      volumeGroup: vg_data
+```
+
+An `External` database is set like this:
 
 ```yaml
 spec:
@@ -296,26 +333,54 @@ must exist.
 
 The type can change only from `Internal` to `External`: a normal
 `kubectl apply` of the tenant with `type: External`, `external` and
-`classisServer` (see the next section) is enough, and no records move. The
-type cannot change from `External` back to `Internal`, and an `External`
-database cannot be removed. A later release that deploys the `Internal`
-database makes the type immutable: set `External` on the tenants that need it
-before that upgrade.
+`classisServer` (see the next section) is enough. The webhook warns that the
+operator does not move the records: it stops managing the `Internal` database
+and leaves its Cluster, its volume and its Secrets in the namespace, running,
+with the records, for you to migrate and then delete. The services start on the
+`External` database as it is. The type cannot change from `External` back to
+`Internal`, and an `External` database cannot be removed.
+
+The `Internal` database has one instance by default, which has no failover, and
+no backup. With `instances` above 1 the instances run on different nodes, so the
+cluster needs a node for each, and each has a volume on the same StorageClass;
+with `volumeGroup`, the volume group must exist on every one of those nodes. A
+pod that no node can take, or a volume that stays Pending, makes the database
+`Degraded` after two minutes, with the reason. On a StorageClass that is local
+to a node, such as `neteye-lvm`, the records of a single instance are lost with
+its node or disk; a replica keeps them, but replicas are no backup against a
+mistake.
+
+The Cluster, the databases and the Secrets of the roles have no owner reference
+to the tenant. When you delete the `NetEyeTenant`, the namespace stays, and so
+do they, with the volume: CloudNativePG makes the Cluster the owner of its
+volume, so the garbage collector would delete the records with the Cluster if
+the tenant owned it. A tenant created again with the same name takes them over.
+What the tenant owns goes with it, the default-deny policy of the namespace and
+the network policy of the database among them, so the PostgreSQL that stays on
+is reachable from the whole cluster on port 5432, protected only by `pg_hba` and
+the passwords, until you delete it. To remove the data, delete the Cluster
+`neteye-database`, the Secrets `<service>-db` and the namespace.
+
+The `dbName` of a service on an `Internal` database cannot change once the role
+exists: the role has the name of the database, and its Secret is made for that
+role. A `usernameSecret` or a `passwordSecret` that an object already holds on
+an `Internal` database is accepted on update with a warning, and ignored.
 
 `kubectl get neteyetenant` shows the type in the `Database` column.
 
 ### Classis Server of a tenant
 
-The type of the database decides whether the operator runs the Classis Server
-of a tenant. `spec.classisServer` holds the settings of the server and does
-not turn it on:
+The operator runs the Classis Server of every tenant. `spec.classisServer`
+holds the settings of the server and does not turn it on. What it needs
+depends on the type of the database:
 
-- `External`: the operator runs the server. `spec.classisServer` is required,
-  with the credentials of the server on the PostgreSQL, because only you know
-  them. The database (by default `classis`) and the role must exist.
-- `Internal`: the operator does not run the server yet, and admission refuses
-  `spec.classisServer`. A later release runs the server on `Internal` too,
-  with credentials that the operator creates.
+- `External`: `spec.classisServer` is required, with the credentials of the
+  server on the PostgreSQL, because only you know them. The database (by
+  default `classis`) and the role must exist.
+- `Internal`: `spec.classisServer` is optional, and `dbConnection` names no
+  credentials (admission refuses them): the operator creates the role and its
+  password, and the database, `dbName` (default `classis`). The server waits
+  until the database is ready.
 
 ```yaml
 spec:

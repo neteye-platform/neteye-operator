@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -256,8 +257,8 @@ func TestNetEyeTenantSpecDefaults(t *testing.T) {
 // The rules that tie the Classis Server to the database of the tenant live in
 // the webhook: OLM refuses a CRD upgrade that adds them to spec as CEL. On a
 // database of type External, spec.classisServer is required with the
-// credentials of the server; on a database of type Internal, which the
-// operator does not run yet, spec.classisServer is refused.
+// credentials of the server; on a database of type Internal it is optional and
+// names none.
 func TestNetEyeTenantValidatorChecksTheDatabaseOfTheClassisServer(t *testing.T) {
 	secret := &NetEyeSecretKeySelector{Name: "classis-db", Key: "password"}
 	credentials := &ClassisServerDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}
@@ -267,11 +268,16 @@ func TestNetEyeTenantValidatorChecksTheDatabaseOfTheClassisServer(t *testing.T) 
 		database *TenantDatabaseSpec
 		server   *NetEyeClassisServerSpec
 		want     []string
+		// createOnly checks the create alone: an update that keeps what it has
+		// is accepted.
+		createOnly bool
 	}{
 		{name: "database unset, no server", database: nil},
 		{name: "internal, no server", database: &TenantDatabaseSpec{Type: TenantDatabaseInternal}},
-		{name: "database unset, with a server", server: &NetEyeClassisServerSpec{LogLevel: "debug"}, want: []string{"spec.classisServer", "must not be set when spec.database.type is Internal"}},
-		{name: "internal, with credentials", database: &TenantDatabaseSpec{Type: TenantDatabaseInternal}, server: &NetEyeClassisServerSpec{DBConnection: credentials}, want: []string{"spec.classisServer", "must not be set"}},
+		{name: "database unset, with a server", server: &NetEyeClassisServerSpec{LogLevel: "debug"}},
+		{name: "internal, with its database name", database: &TenantDatabaseSpec{Type: TenantDatabaseInternal}, server: &NetEyeClassisServerSpec{DBConnection: &ClassisServerDBConnectionSpec{DBName: "classis_lab"}}},
+		{name: "internal, with credentials", database: &TenantDatabaseSpec{Type: TenantDatabaseInternal}, server: &NetEyeClassisServerSpec{DBConnection: credentials}, want: []string{"spec.classisServer.dbConnection.usernameSecret", "spec.classisServer.dbConnection.passwordSecret", "the operator creates the role"}, createOnly: true},
+		{name: "internal, with a bad base path", server: &NetEyeClassisServerSpec{BasePath: "classis"}, want: []string{"spec.classisServer.basePath"}},
 		{name: "external, no server", database: external, want: []string{"spec.classisServer: Required value", "dbConnection.usernameSecret"}},
 		{name: "external without credentials", database: external, server: &NetEyeClassisServerSpec{}, want: []string{"usernameSecret", "passwordSecret"}},
 		{name: "external without a password", database: external, server: &NetEyeClassisServerSpec{DBConnection: &ClassisServerDBConnectionSpec{UsernameSecret: secret}}, want: []string{"passwordSecret"}},
@@ -285,7 +291,13 @@ func TestNetEyeTenantValidatorChecksTheDatabaseOfTheClassisServer(t *testing.T) 
 			tenant.Spec.ClassisServer = tc.server
 			_, created := tenantValidator(t).ValidateCreate(context.Background(), tenant)
 			_, updated := tenantValidator(t).ValidateUpdate(context.Background(), tenant.DeepCopy(), tenant)
-			for verb, err := range map[string]error{"create": created, "update": updated} {
+			results := map[string]error{"create": created, "update": updated}
+			if tc.createOnly {
+				// An update that leaves the credentials as they were is accepted
+				// with a warning: see TestNetEyeTenantValidatorKeepsAnOlderInternalObjectUpdatable.
+				delete(results, "update")
+			}
+			for verb, err := range results {
 				if len(tc.want) == 0 && err != nil {
 					t.Errorf("%s: valid tenant rejected: %v", verb, err)
 				}
@@ -498,11 +510,9 @@ func TestNetEyeTenantValidatorChecksTheDatabaseOfTheVulnerabilityManagement(t *t
 		want       []string
 	}{
 		{name: "disabled needs nothing"},
-		// TEMPORARY(vm-internal-database): a tenant without a database has the
-		// Internal one, and the module is ignored on it, so the webhook accepts it
-		// (see neteyetenant_vulnerability_management_internal_database_test.go).
-		// Restore the case {name: "no database", enabled: true, connection: ...,
-		// want: []string{"vulnerabilityManagement needs database"}} with the Internal database.
+		{name: "internal, no connection", enabled: true},
+		{name: "internal, its database name", enabled: true, connection: &VulnerabilityManagementDBConnectionSpec{DBName: "vm_lab"}},
+		{name: "internal, with credentials", enabled: true, connection: &VulnerabilityManagementDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}, want: []string{"spec.vulnerabilityManagement.dbConnection.usernameSecret", "spec.vulnerabilityManagement.dbConnection.passwordSecret", "the operator creates the role"}},
 		{name: "no connection", enabled: true, database: external, want: []string{"usernameSecret", "passwordSecret"}},
 		{name: "no password", enabled: true, database: external, connection: &VulnerabilityManagementDBConnectionSpec{UsernameSecret: secret}, want: []string{"passwordSecret"}},
 		{name: "complete", enabled: true, database: external, connection: &VulnerabilityManagementDBConnectionSpec{UsernameSecret: secret, PasswordSecret: secret}},
@@ -547,5 +557,289 @@ func TestNetEyeTenantValidatorRefusesTheVulnerabilityManagementOnALineWithoutIt(
 		if wantRefused && !strings.Contains(errors.ToAggregate().Error(), "does not ship") {
 			t.Errorf("NetEye %s: error %v should say the line does not ship the module", version, errors)
 		}
+	}
+}
+
+func internalTenantWithSize(size string) *NetEyeTenant {
+	tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+	if size != "" {
+		tenant.Spec.Database = &TenantDatabaseSpec{Type: TenantDatabaseInternal, Internal: &TenantInternalDatabaseSpec{StorageSize: resource.MustParse(size)}}
+	}
+	return tenant
+}
+
+// The volume of the Internal database grows and never shrinks. An unset size is
+// the default, 10Gi, so removing a size that is smaller than it is a shrink
+// only when the default is smaller than the old size.
+func TestNetEyeTenantValidatorDoesNotShrinkTheInternalDatabase(t *testing.T) {
+	v := tenantValidator(t)
+	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
+		"growing":                   {internalTenantWithSize("10Gi"), internalTenantWithSize("20Gi")},
+		"keeping":                   {internalTenantWithSize("20Gi"), internalTenantWithSize("20Gi")},
+		"the same size in a unit":   {internalTenantWithSize("1024Mi"), internalTenantWithSize("1Gi")},
+		"setting the default":       {internalTenantWithSize(""), internalTenantWithSize("10Gi")},
+		"growing from the default":  {internalTenantWithSize(""), internalTenantWithSize("11Gi")},
+		"removing the default size": {internalTenantWithSize("10Gi"), internalTenantWithSize("")},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
+		"shrinking":                  {internalTenantWithSize("20Gi"), internalTenantWithSize("10Gi")},
+		"shrinking by a byte":        {internalTenantWithSize("20Gi"), internalTenantWithSize("21474836479")},
+		"going back to the default":  {internalTenantWithSize("20Gi"), internalTenantWithSize("")},
+		"shrinking from the default": {internalTenantWithSize(""), internalTenantWithSize("5Gi")},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err == nil || !strings.Contains(err.Error(), "spec.database.internal.storageSize") || !strings.Contains(err.Error(), "shrink") {
+			t.Errorf("%s: error = %v, want a refusal to shrink spec.database.internal.storageSize", name, err)
+		}
+	}
+	// The change to External is not a shrink, and the size is gone with it.
+	external := internalTenantWithSize("")
+	external.Spec.Database = externalTestDatabase()
+	external.Spec.ClassisServer = testClassisServer()
+	if _, err := v.ValidateUpdate(context.Background(), internalTenantWithSize("20Gi"), external); err != nil {
+		t.Errorf("changing to External rejected: %v", err)
+	}
+}
+
+func TestNetEyeTenantValidatorRefusesTheInternalMemberOnAnExternalDatabase(t *testing.T) {
+	tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+	tenant.Spec.Database = externalTestDatabase()
+	tenant.Spec.Database.Internal = &TenantInternalDatabaseSpec{StorageSize: resource.MustParse("20Gi")}
+	tenant.Spec.ClassisServer = testClassisServer()
+	if _, err := tenantValidator(t).ValidateCreate(context.Background(), tenant); err == nil || !strings.Contains(err.Error(), "spec.database.internal: Forbidden") {
+		t.Errorf("error = %v, want spec.database.internal forbidden on an External database", err)
+	}
+}
+
+// The role of a service has the name of its database, so the names are the
+// ones of PostgreSQL roles, and two services cannot share one.
+func TestNetEyeTenantValidatorChecksTheNamesOfTheInternalDatabases(t *testing.T) {
+	for name, test := range map[string]struct {
+		classis, vulnerability string
+		want                   string
+	}{
+		"the defaults":           {"", "", ""},
+		"their own names":        {"classis_lab", "vm_lab", ""},
+		"the same name":          {"shared", "shared", "Duplicate value"},
+		"a default of the other": {"", "classis", "Duplicate value"},
+		"postgres":               {"postgres", "", "reserved"},
+		"app":                    {"app", "", "reserved"},
+		"a pg_ role":             {"", "pg_monitor", "reserved"},
+		"all":                    {"all", "", "reserved"},
+		"replication":            {"", "replication", "reserved"},
+	} {
+		tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+		tenant.Spec.ClassisServer = &NetEyeClassisServerSpec{DBConnection: &ClassisServerDBConnectionSpec{DBName: test.classis}}
+		tenant.Spec.VulnerabilityManagement = &NetEyeVulnerabilityManagementSpec{Enabled: true, DBConnection: &VulnerabilityManagementDBConnectionSpec{DBName: test.vulnerability}}
+		_, err := tenantValidator(t).ValidateCreate(context.Background(), tenant)
+		switch {
+		case test.want == "" && err != nil:
+			t.Errorf("%s: rejected: %v", name, err)
+		case test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)):
+			t.Errorf("%s: error = %v, want %q", name, err, test.want)
+		}
+	}
+}
+
+func internalTenantWithServices(classis, vulnerability string, enabled bool) *NetEyeTenant {
+	tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+	tenant.Spec.ClassisServer = &NetEyeClassisServerSpec{DBConnection: &ClassisServerDBConnectionSpec{DBName: classis}}
+	tenant.Spec.VulnerabilityManagement = &NetEyeVulnerabilityManagementSpec{Enabled: enabled, DBConnection: &VulnerabilityManagementDBConnectionSpec{DBName: vulnerability}}
+	return tenant
+}
+
+// The role of a service has the name of its database and a Secret that is made
+// once for that name, so the name does not change while the role exists.
+func TestNetEyeTenantValidatorKeepsTheDatabaseNamesOfAnInternalDatabase(t *testing.T) {
+	v := tenantValidator(t)
+	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
+		"keeping the names":              {internalTenantWithServices("", "", true), internalTenantWithServices("", "", true)},
+		"writing the default":            {internalTenantWithServices("", "", true), internalTenantWithServices("classis", "vulnerability_management", true)},
+		"a module that never ran":        {internalTenantWithServices("", "a_name", false), internalTenantWithServices("", "another_name", true)},
+		"a module that is being enabled": {internalTenantWithServices("", "", false), internalTenantWithServices("", "vm_lab", true)},
+		"leaving the Internal database": {internalTenantWithServices("classis", "", true), func() *NetEyeTenant {
+			t := internalTenantWithServices("classis_lab", "", true)
+			t.Spec.Database = externalTestDatabase()
+			t.Spec.ClassisServer.DBConnection.UsernameSecret = &NetEyeSecretKeySelector{Name: "a", Key: "b"}
+			t.Spec.ClassisServer.DBConnection.PasswordSecret = &NetEyeSecretKeySelector{Name: "a", Key: "c"}
+			t.Spec.VulnerabilityManagement.DBConnection.UsernameSecret = &NetEyeSecretKeySelector{Name: "a", Key: "b"}
+			t.Spec.VulnerabilityManagement.DBConnection.PasswordSecret = &NetEyeSecretKeySelector{Name: "a", Key: "c"}
+			return t
+		}()},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	for name, test := range map[string]struct {
+		old, new *NetEyeTenant
+		want     string
+	}{
+		"renaming the database of the server":        {internalTenantWithServices("", "", true), internalTenantWithServices("classis_lab", "", true), "spec.classisServer.dbConnection.dbName"},
+		"renaming it back to the default":            {internalTenantWithServices("classis_lab", "", true), internalTenantWithServices("", "", true), "spec.classisServer.dbConnection.dbName"},
+		"renaming the database of a module that ran": {internalTenantWithServices("", "", true), internalTenantWithServices("", "vm_lab", true), "spec.vulnerabilityManagement.dbConnection.dbName"},
+		"renaming it while the module is off":        {internalTenantWithServices("", "", true), internalTenantWithServices("", "vm_lab", false), "spec.vulnerabilityManagement.dbConnection.dbName"},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), test.old, test.new); err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "immutable") {
+			t.Errorf("%s: error = %v, want %q immutable", name, err, test.want)
+		}
+	}
+}
+
+// An object that an earlier version accepted must still be updatable: its
+// version changes when the installer upgrades it. Before the operator ran the
+// Internal database, vulnerability management on it was ignored, so the object
+// can hold Secrets and a reserved name that the webhook now refuses to set.
+func TestNetEyeTenantValidatorKeepsAnOlderInternalObjectUpdatable(t *testing.T) {
+	secret := func(key string) *NetEyeSecretKeySelector { return &NetEyeSecretKeySelector{Name: "vm-db", Key: key} }
+	older := func() *NetEyeTenant {
+		tenant := internalTenantWithServices("", "postgres", true)
+		tenant.Spec.ClassisServer = nil
+		tenant.Spec.Version = PreviousNetEyeVersion
+		tenant.Spec.VulnerabilityManagement.DBConnection.UsernameSecret = secret("username")
+		tenant.Spec.VulnerabilityManagement.DBConnection.PasswordSecret = secret("password")
+		return tenant
+	}
+	v := tenantValidator(t, &NetEye{ObjectMeta: metav1.ObjectMeta{Namespace: NetEyeNamespace, Name: "neteye"}, Spec: NetEyeSpec{Version: CurrentNetEyeVersion}})
+
+	upgraded := older()
+	upgraded.Spec.Version = CurrentNetEyeVersion
+	warnings, err := v.ValidateUpdate(context.Background(), older(), upgraded)
+	if err != nil {
+		t.Fatalf("the upgrade of the version is rejected: %v", err)
+	}
+	if text := strings.Join(warnings, "\n"); !strings.Contains(text, "usernameSecret is ignored") || !strings.Contains(text, "passwordSecret is ignored") {
+		t.Errorf("warnings = %q, want the Secrets named as ignored", text)
+	}
+
+	for name, change := range map[string]struct {
+		edit func(*NetEyeTenant)
+		want string
+	}{
+		"a new Secret":          {func(t *NetEyeTenant) { t.Spec.VulnerabilityManagement.DBConnection.UsernameSecret = secret("other") }, "spec.vulnerabilityManagement.dbConnection.usernameSecret"},
+		"another reserved name": {func(t *NetEyeTenant) { t.Spec.VulnerabilityManagement.DBConnection.DBName = "pg_lab" }, "reserved"},
+		"a name that clashes":   {func(t *NetEyeTenant) { t.Spec.VulnerabilityManagement.DBConnection.DBName = "classis" }, "Duplicate"},
+	} {
+		changed := upgraded.DeepCopy()
+		change.edit(changed)
+		if _, err := v.ValidateUpdate(context.Background(), older(), changed); err == nil || !strings.Contains(err.Error(), change.want) {
+			t.Errorf("%s: error = %v, want %q", name, err, change.want)
+		}
+	}
+	// A new object never gets what an old one kept.
+	if _, err := v.ValidateCreate(context.Background(), upgraded); err == nil {
+		t.Error("a new object with the Secrets and the reserved name is accepted")
+	}
+}
+
+func TestNetEyeTenantValidatorWarnsThatTheRecordsDoNotMoveToAnExternalDatabase(t *testing.T) {
+	external := internalTenantWithSize("")
+	external.Spec.Database = externalTestDatabase()
+	external.Spec.ClassisServer = testClassisServer()
+	warnings, err := tenantValidator(t).ValidateUpdate(context.Background(), internalTenantWithSize(""), external)
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "not migrated") {
+		t.Errorf("warnings = %v, err = %v; want one warning that the records are not migrated", warnings, err)
+	}
+	if warnings, _ := tenantValidator(t).ValidateUpdate(context.Background(), external, external.DeepCopy()); len(warnings) != 0 {
+		t.Errorf("warnings = %v on an update that changes no type", warnings)
+	}
+}
+
+func internalTenantWithStorage(class, group string) *NetEyeTenant {
+	tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+	tenant.Spec.Database = &TenantDatabaseSpec{Type: TenantDatabaseInternal, Internal: &TenantInternalDatabaseSpec{StorageClassName: class, VolumeGroup: group}}
+	return tenant
+}
+
+func TestNetEyeTenantValidatorChecksTheStorageClassOfTheInternalDatabase(t *testing.T) {
+	v := tenantValidator(t)
+	for name, tenant := range map[string]*NetEyeTenant{
+		"a class":              internalTenantWithStorage("fast", ""),
+		"a class with a group": internalTenantWithStorage("neteye-db", "vg_data"),
+		"neither":              internalTenantWithStorage("", ""),
+	} {
+		if _, err := v.ValidateCreate(context.Background(), tenant); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	// A volume group alone makes the operator derive the name of the class.
+	if _, err := v.ValidateCreate(context.Background(), internalTenantWithStorage("", "vg_data")); err != nil {
+		t.Errorf("a volume group without a class rejected: %v", err)
+	}
+	if _, err := v.ValidateUpdate(context.Background(), internalTenantWithStorage("neteye-db", "vg_data"), internalTenantWithStorage("neteye-db", "vg_data")); err != nil {
+		t.Errorf("an unchanged class rejected: %v", err)
+	}
+	for name, update := range map[string]struct {
+		old, new *NetEyeTenant
+		field    string
+	}{
+		"another class":                {internalTenantWithStorage("a", ""), internalTenantWithStorage("b", ""), "storageClassName"},
+		"a class once unset":           {internalTenantWithStorage("", ""), internalTenantWithStorage("b", ""), "storageClassName"},
+		"a group once unset, no class": {internalTenantWithStorage("", "vg1"), internalTenantWithStorage("", ""), "storageClassName"},
+		"another group, no class":      {internalTenantWithStorage("", "vg1"), internalTenantWithStorage("", "vg2"), "volumeGroup"},
+		"another group":                {internalTenantWithStorage("c", "vg1"), internalTenantWithStorage("c", "vg2"), "volumeGroup"},
+		"a group once unset":           {internalTenantWithStorage("c", ""), internalTenantWithStorage("c", "vg2"), "volumeGroup"},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err == nil || !strings.Contains(err.Error(), "spec.database.internal."+update.field) || !strings.Contains(err.Error(), "cannot change") {
+			t.Errorf("%s: error = %v, want a refusal to change %s", name, err, update.field)
+		}
+	}
+}
+
+func TestStorageClassNameOfAVolumeGroupIsOfTheTenant(t *testing.T) {
+	if got := (&TenantInternalDatabaseSpec{VolumeGroup: "vg00"}).EffectiveStorageClassName("neteye-tenant-2bh46bfv"); got != "neteye-tenant-2bh46bfv-database" {
+		t.Errorf("class = %q, want the class of the tenant", got)
+	}
+	if got := (&TenantInternalDatabaseSpec{StorageClassName: "mine", VolumeGroup: "vg00"}).EffectiveStorageClassName("t"); got != "mine" {
+		t.Errorf("class = %q, want the name of the spec", got)
+	}
+	if got := (&TenantInternalDatabaseSpec{}).EffectiveStorageClassName("t"); got != "" {
+		t.Errorf("class = %q, want empty", got)
+	}
+}
+
+// An Internal tenant without spec.classisServer serves at /classis, so the
+// path cannot change by adding the block either.
+func TestNetEyeTenantValidatorKeepsTheDefaultBasePathOfAnOmittedClassisServer(t *testing.T) {
+	omitted := func() *NetEyeTenant { return testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default") }
+	with := func(basePath string) *NetEyeTenant {
+		tenant := omitted()
+		tenant.Spec.ClassisServer = &NetEyeClassisServerSpec{BasePath: basePath}
+		return tenant
+	}
+	v := tenantValidator(t)
+	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
+		"keeping it omitted":   {omitted(), omitted()},
+		"writing the default":  {omitted(), with("/classis")},
+		"omitting the default": {with("/classis"), omitted()},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	if _, err := v.ValidateUpdate(context.Background(), omitted(), with("/fleet")); err == nil || !strings.Contains(err.Error(), "spec.classisServer.basePath") {
+		t.Errorf("error = %v, want a refusal to move the omitted block off /classis", err)
+	}
+}
+
+// The number of instances can change after the creation, in both directions,
+// unlike the StorageClass.
+func TestNetEyeTenantValidatorLetsTheInstancesChange(t *testing.T) {
+	withInstances := func(n int32) *NetEyeTenant {
+		tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+		tenant.Spec.Database = &TenantDatabaseSpec{Type: TenantDatabaseInternal, Internal: &TenantInternalDatabaseSpec{Instances: n}}
+		return tenant
+	}
+	v := tenantValidator(t)
+	for name, update := range map[string]struct{ old, new int32 }{"growing": {1, 2}, "shrinking": {3, 1}, "from unset": {0, 2}, "to unset": {2, 0}} {
+		if _, err := v.ValidateUpdate(context.Background(), withInstances(update.old), withInstances(update.new)); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	if got := (&TenantInternalDatabaseSpec{}).EffectiveInstances(); got != 1 {
+		t.Errorf("instances = %d, want the default 1", got)
 	}
 }

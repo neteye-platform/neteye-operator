@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -21,6 +22,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	neteye "github.com/neteye-platform/neteye-operator/api/v1alpha1"
 	"github.com/neteye-platform/neteye-operator/internal/resources"
@@ -89,12 +91,95 @@ func newTenantReconciler(t *testing.T, objects ...client.Object) (*NetEyeTenantR
 }
 
 // newTenantReconcilerWithoutPolicy builds a reconciler on a fake cluster that
-// contains only the given objects.
+// contains only the given objects. The cluster has a CloudNativePG that is
+// quick: it makes every Cluster and Database that the operator writes ready at
+// once, and a kubelet that rolls out the Classis Server at once, so that the
+// tests of the other components need not wait for what every tenant runs.
 func newTenantReconcilerWithoutPolicy(t *testing.T, objects ...client.Object) (*NetEyeTenantReconciler, client.Client) {
 	t.Helper()
+	return newFakeTenantReconciler(t, true, true, objects...)
+}
+
+// newTenantReconcilerWithSlowDatabase is newTenantReconciler on a cluster whose
+// CloudNativePG does nothing: the tests make the database ready themselves.
+func newTenantReconcilerWithSlowDatabase(t *testing.T, objects ...client.Object) (*NetEyeTenantReconciler, client.Client) {
+	t.Helper()
+	return newFakeTenantReconciler(t, false, true, append(tenantNamespacePolicyObjects(), objects...)...)
+}
+
+// newTenantReconcilerWithSlowRollout is newTenantReconciler on a cluster whose
+// kubelet rolls out no Deployment of the Classis Server.
+func newTenantReconcilerWithSlowRollout(t *testing.T, objects ...client.Object) (*NetEyeTenantReconciler, client.Client) {
+	t.Helper()
+	return newFakeTenantReconciler(t, true, false, append(tenantNamespacePolicyObjects(), objects...)...)
+}
+
+func newFakeTenantReconciler(t *testing.T, quickDatabase, quickRollout bool, objects ...client.Object) (*NetEyeTenantReconciler, client.Client) {
+	t.Helper()
 	scheme := tenantScheme(t)
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&neteye.NetEyeTenant{}).Build()
+	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&neteye.NetEyeTenant{})
+	if quickDatabase {
+		quick := quickCloudNativePG
+		if !quickRollout {
+			quick = func(ctx context.Context, c client.WithWatch, obj client.Object) {
+				if _, ok := obj.(*appsv1.Deployment); !ok {
+					quickCloudNativePG(ctx, c, obj)
+				}
+			}
+		}
+		builder = builder.WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				quick(ctx, c, obj)
+				if err := c.Create(ctx, obj, opts...); err != nil {
+					return err
+				}
+				if cluster, ok := obj.(*unstructured.Unstructured); ok && cluster.GroupVersionKind() == cnpgClusterGVK {
+					ca := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cluster.GetNamespace(), Name: cluster.GetName() + "-ca"}, Data: map[string][]byte{"ca.crt": []byte("ca")}}
+					return client.IgnoreAlreadyExists(c.Create(ctx, ca))
+				}
+				return nil
+			},
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				quick(ctx, c, obj)
+				return c.Update(ctx, obj, opts...)
+			},
+		})
+	}
+	c := builder.Build()
 	return &NetEyeTenantReconciler{Client: c, Log: logr.Discard(), Scheme: scheme, OperatorUsername: testOperatorUsername}, c
+}
+
+// quickCloudNativePG writes the status that CloudNativePG gives a Cluster, or a
+// Database, that works, and the one of a rolled out Classis Server.
+func quickCloudNativePG(_ context.Context, _ client.WithWatch, obj client.Object) {
+	switch object := obj.(type) {
+	case *unstructured.Unstructured:
+		switch object.GroupVersionKind() {
+		case cnpgClusterGVK:
+			markClusterReady(object)
+		case cnpgDatabaseGVK:
+			_ = unstructured.SetNestedField(object.Object, true, "status", "applied")
+		}
+	case *appsv1.Deployment:
+		// Every tenant runs the Classis Server, and no kubelet rolls it out.
+		if object.Name == classisServerName {
+			replicas := ptr.Deref(object.Spec.Replicas, 1)
+			object.Status = appsv1.DeploymentStatus{ObservedGeneration: object.Generation, Replicas: replicas, UpdatedReplicas: replicas, ReadyReplicas: replicas, AvailableReplicas: replicas}
+		}
+	}
+}
+
+// markClusterReady writes the status of a Cluster that CloudNativePG made
+// ready, with the roles of its spec reconciled.
+func markClusterReady(cluster *unstructured.Unstructured) {
+	reconciled := []any{}
+	roles, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "managed", "roles")
+	for _, role := range roles {
+		reconciled = append(reconciled, role.(map[string]any)["name"])
+	}
+	_ = unstructured.SetNestedField(cluster.Object, "Cluster in healthy state", "status", "phase")
+	_ = unstructured.SetNestedSlice(cluster.Object, []any{map[string]any{"type": "Ready", "status": "True", "reason": "ClusterIsReady", "message": "Cluster is Ready", "lastTransitionTime": "2026-12-21T12:00:00Z"}}, "status", "conditions")
+	_ = unstructured.SetNestedSlice(cluster.Object, reconciled, "status", "managedRolesStatus", "byStatus", "reconciled")
 }
 
 func reconcileTenantRequest(t *testing.T, r *NetEyeTenantReconciler, namespace, name string) {

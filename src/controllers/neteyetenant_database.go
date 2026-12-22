@@ -15,10 +15,14 @@ type tenantDatabaseEndpoint struct {
 	CASecret neteye.NetEyeSecretKeySelector
 }
 
-// tenantDatabaseEndpointOf returns the endpoint of the database of the tenant,
-// empty when the tenant has none. The operator runs no database: an External
-// one is the business of whoever runs it.
+// tenantDatabaseEndpointOf returns the endpoint of the database of the tenant:
+// the Service of the primary of the Cluster that the operator runs for an
+// Internal database, and the host that the user gives for an External one.
+// It is empty when the tenant has no External member.
 func tenantDatabaseEndpointOf(tenant *neteye.NetEyeTenant) tenantDatabaseEndpoint {
+	if internalDatabaseRuns(tenant) {
+		return internalDatabaseEndpoint(tenant)
+	}
 	database := tenant.Spec.Database
 	if database == nil || database.External == nil {
 		return tenantDatabaseEndpoint{}
