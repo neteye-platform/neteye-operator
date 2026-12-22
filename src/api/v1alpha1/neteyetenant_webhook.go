@@ -236,17 +236,11 @@ const invalidClassisBasePath = "must be empty, or start with `/`, have no empty 
 // refuses can change: no host enrolled under it, because the route of the
 // tenant cannot serve it, and otherwise the tenant could never be updated again.
 func validateClassisServerBasePathImmutable(oldObj, newObj *NetEyeTenant) field.ErrorList {
-	if oldObj.Spec.ClassisServer == nil {
-		return nil
-	}
-	old := oldObj.Spec.ClassisServer.EffectiveBasePath()
+	old := oldObj.Spec.EffectiveClassisServer().EffectiveBasePath()
 	if ValidateClassisServerBasePath(old) != "" {
 		return nil
 	}
-	var current string
-	if newObj.Spec.ClassisServer != nil {
-		current = newObj.Spec.ClassisServer.EffectiveBasePath()
-	}
+	current := newObj.Spec.EffectiveClassisServer().EffectiveBasePath()
 	return apivalidation.ValidateImmutableField(current, old, field.NewPath("spec", "classisServer", "basePath"))
 }
 
@@ -400,7 +394,7 @@ func validateInternalDatabaseNames(oldObj, tenant *NetEyeTenant) field.ErrorList
 	var errors field.ErrorList
 	names := internalDatabaseNames(oldObj, tenant)
 	for i, entry := range names {
-		reserved := entry.name == "postgres" || entry.name == "template0" || entry.name == "template1" || entry.name == "app" || entry.name == "streaming_replica" || strings.HasPrefix(entry.name, "pg_")
+		reserved := entry.name == "postgres" || entry.name == "template0" || entry.name == "template1" || entry.name == "app" || entry.name == "streaming_replica" || pgHBAKeywords[entry.name] || strings.HasPrefix(entry.name, "pg_")
 		if reserved && entry.changed {
 			errors = append(errors, field.Invalid(entry.path, entry.name, "is reserved by PostgreSQL or CloudNativePG, so it cannot be the database and the role of a service"))
 		}
@@ -412,6 +406,11 @@ func validateInternalDatabaseNames(oldObj, tenant *NetEyeTenant) field.ErrorList
 	}
 	return errors
 }
+
+// pgHBAKeywords are the words that pg_hba.conf reads as more than a name when
+// they are not quoted. The rules of the operator quote the names, but a database
+// or a role of these names is a trap for whoever reads the rules.
+var pgHBAKeywords = map[string]bool{"all": true, "replication": true, "sameuser": true, "samerole": true, "samegroup": true}
 
 // validateInternalDatabaseNamesImmutable keeps the database of a service on an
 // Internal database. The role has its name, and the Secret with its password

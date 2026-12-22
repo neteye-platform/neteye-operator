@@ -628,6 +628,8 @@ func TestNetEyeTenantValidatorChecksTheNamesOfTheInternalDatabases(t *testing.T)
 		"postgres":               {"postgres", "", "reserved"},
 		"app":                    {"app", "", "reserved"},
 		"a pg_ role":             {"", "pg_monitor", "reserved"},
+		"all":                    {"all", "", "reserved"},
+		"replication":            {"", "replication", "reserved"},
 	} {
 		tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
 		tenant.Spec.ClassisServer = &NetEyeClassisServerSpec{DBConnection: &ClassisServerDBConnectionSpec{DBName: test.classis}}
@@ -796,5 +798,48 @@ func TestStorageClassNameOfAVolumeGroupIsOfTheTenant(t *testing.T) {
 	}
 	if got := (&TenantInternalDatabaseSpec{}).EffectiveStorageClassName("t"); got != "" {
 		t.Errorf("class = %q, want empty", got)
+	}
+}
+
+// An Internal tenant without spec.classisServer serves at /classis, so the
+// path cannot change by adding the block either.
+func TestNetEyeTenantValidatorKeepsTheDefaultBasePathOfAnOmittedClassisServer(t *testing.T) {
+	omitted := func() *NetEyeTenant { return testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default") }
+	with := func(basePath string) *NetEyeTenant {
+		tenant := omitted()
+		tenant.Spec.ClassisServer = &NetEyeClassisServerSpec{BasePath: basePath}
+		return tenant
+	}
+	v := tenantValidator(t)
+	for name, update := range map[string]struct{ old, new *NetEyeTenant }{
+		"keeping it omitted":   {omitted(), omitted()},
+		"writing the default":  {omitted(), with("/classis")},
+		"omitting the default": {with("/classis"), omitted()},
+	} {
+		if _, err := v.ValidateUpdate(context.Background(), update.old, update.new); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	if _, err := v.ValidateUpdate(context.Background(), omitted(), with("/fleet")); err == nil || !strings.Contains(err.Error(), "spec.classisServer.basePath") {
+		t.Errorf("error = %v, want a refusal to move the omitted block off /classis", err)
+	}
+}
+
+// The number of instances can change after the creation, in both directions,
+// unlike the StorageClass.
+func TestNetEyeTenantValidatorLetsTheInstancesChange(t *testing.T) {
+	withInstances := func(n int32) *NetEyeTenant {
+		tenant := testTenant("neteye-tenant-2bh46bfv", "neteye-tenant-2bh46bfv", "Default")
+		tenant.Spec.Database = &TenantDatabaseSpec{Type: TenantDatabaseInternal, Internal: &TenantInternalDatabaseSpec{Instances: n}}
+		return tenant
+	}
+	v := tenantValidator(t)
+	for name, update := range map[string]struct{ old, new int32 }{"growing": {1, 2}, "shrinking": {3, 1}, "from unset": {0, 2}, "to unset": {2, 0}} {
+		if _, err := v.ValidateUpdate(context.Background(), withInstances(update.old), withInstances(update.new)); err != nil {
+			t.Errorf("%s rejected: %v", name, err)
+		}
+	}
+	if got := (&TenantInternalDatabaseSpec{}).EffectiveInstances(); got != 1 {
+		t.Errorf("instances = %d, want the default 1", got)
 	}
 }

@@ -289,6 +289,26 @@ spec:
                       have their defaults while it is unset. It must not be set when type is
                       External.
                     properties:
+                      instances:
+                        default: 1
+                        description: |-
+                          Instances is the number of PostgreSQL instances of the database: one
+                          primary and the others replicas that take over when the primary fails.
+                          The default is 1, which has no failover: with a single instance the
+                          database is down while its pod or its node is. With more than one the
+                          instances never share a node (required pod anti-affinity), so the
+                          cluster needs a node for each instance, and a database that cannot get
+                          them is Degraded with a message that says so. Every instance has a volume
+                          of its own of storageSize on the same StorageClass, and with volumeGroup
+                          the volume group must exist on every node that hosts an instance. The
+                          value can grow or shrink after the creation: CloudNativePG adds a
+                          replica, or removes one and keeps the primary. The maximum is 5 because
+                          each instance costs a volume and a node, and a tenant database gains
+                          nothing from more replicas than that.
+                        format: int32
+                        maximum: 5
+                        minimum: 1
+                        type: integer
                       storageClassName:
                         description: |-
                           StorageClassName is the StorageClass of the volume of the PostgreSQL.
@@ -315,7 +335,10 @@ spec:
                         description: |-
                           VolumeGroup is the LVM volume group of the OpenEBS LVM driver. When it
                           is set the operator creates the StorageClass that storageClassName
-                          names, or <tenant>-database when that is empty, with the provisioner
+                          names, or <tenant>-database when that is empty. The volume group must
+                          exist on every node that hosts an instance of the database: with
+                          instances above 1 the volume of an instance stays Pending on a node that
+                          has no such group, and the database says so. The class has the provisioner
                           local.csi.openebs.io, the parameters storage=lvm, volgroup=<volumeGroup>
                           and fsType=xfs, the binding mode WaitForFirstConsumer, the reclaim policy
                           Delete and the expansion of volumes allowed. The StorageClass is a

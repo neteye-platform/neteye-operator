@@ -120,6 +120,13 @@ spec:
         - apiGroups:
           - ""
           resources:
+          - persistentvolumeclaims
+          verbs:
+          - get
+          - list
+        - apiGroups:
+          - ""
+          resources:
           - namespaces
           verbs:
           - create

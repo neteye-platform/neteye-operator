@@ -16,6 +16,7 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -144,8 +145,8 @@ func TestInternalDatabaseAdmitsEachServiceToItsOwnDatabaseOnly(t *testing.T) {
 
 	got := nested[[]any](t, internalCluster(t, c), "spec", "postgresql", "pg_hba")
 	want := []any{
-		"hostssl classis classis all scram-sha-256",
-		"hostssl vulnerability_management vulnerability_management all scram-sha-256",
+		`hostssl "classis" "classis" all scram-sha-256`,
+		`hostssl "vulnerability_management" "vulnerability_management" all scram-sha-256`,
 		"host all all all reject",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -783,5 +784,171 @@ func TestInternalDatabaseCreatesTheStorageClassOfTheTenantForAVolumeGroup(t *tes
 	}
 	if got := nested[string](t, internalCluster(t, c), "spec", "storage", "storageClass"); got != name {
 		t.Errorf("storageClass = %q, want %s", got, name)
+	}
+}
+
+// A database name that ends with an underscore still gives the name of a
+// Database that Kubernetes accepts, and two names never give the same one.
+func TestInternalDatabaseObjectNamesAreValid(t *testing.T) {
+	seen := map[string]string{}
+	for _, name := range []string{"classis", "classis_", "classis__", "_classis", "a_b", "a__b", "_"} {
+		object := internalDatabaseService{Database: name}.ObjectName()
+		if errs := apimachineryvalidation.NameIsDNSSubdomain(object, false); len(errs) > 0 {
+			t.Errorf("database %q gives the invalid name %q: %v", name, object, errs)
+		}
+		if other, found := seen[object]; found {
+			t.Errorf("databases %q and %q give the same name %q", other, name, object)
+		}
+		seen[object] = name
+	}
+}
+
+// The names of the roles are quoted in pg_hba, so that a name that is a keyword
+// is a name.
+func TestInternalDatabaseHBAQuotesTheNames(t *testing.T) {
+	rules := internalDatabaseHBA([]internalDatabaseService{{Name: "classis-server", Database: "all"}})
+	if rules[0] != `hostssl "all" "all" all scram-sha-256` {
+		t.Errorf("rule = %v, want the names quoted", rules[0])
+	}
+}
+
+// A tenant that is created again takes over a Cluster that has grown: the
+// volume does not shrink to the default.
+func TestInternalDatabaseKeepsTheLargerVolumeOfAClusterItTakesOver(t *testing.T) {
+	tenant := tenantResource()
+	tenant.Spec.Database = &neteye.TenantDatabaseSpec{Internal: &neteye.TenantInternalDatabaseSpec{StorageSize: resource.MustParse("40Gi")}}
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenant, netEyeResource())
+	reconcileTenant(t, r)
+
+	again := getTenant(t, c, testTenant, testTenant)
+	again.Spec.Database = nil
+	if err := c.Update(context.Background(), again); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenant(t, r)
+	if size := nested[string](t, internalCluster(t, c), "spec", "storage", "size"); size != "40Gi" {
+		t.Errorf("size = %q, want the 40Gi of the Cluster kept", size)
+	}
+}
+
+func TestInternalDatabaseRefusesTwoServicesOnOneDatabase(t *testing.T) {
+	tenant := tenantResource()
+	tenant.Spec.VulnerabilityManagement = &neteye.NetEyeVulnerabilityManagementSpec{Enabled: true, DBConnection: &neteye.VulnerabilityManagementDBConnectionSpec{DBName: "classis"}}
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenant, netEyeResource())
+	reconcileTenantRequestAllowingError(t, r)
+	state, message := tenantComponentState(t, c, tenantDatabaseComponentID)
+	if state != "failed" || !strings.Contains(message, "same database name") {
+		t.Errorf("database = %q %q, want failed because two services share a database", state, message)
+	}
+}
+
+// The class of a volume cannot change: a tenant that asks for another class
+// than the one of the Cluster says so, and leaves the Cluster alone.
+func TestInternalDatabaseRefusesAnotherStorageClassThanTheClusterHas(t *testing.T) {
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantWithStorage("fast", ""), netEyeResource(), storageClassNamed("fast", true), storageClassNamed("slow", true))
+	reconcileTenant(t, r)
+
+	again := getTenant(t, c, testTenant, testTenant)
+	again.Spec.Database.Internal.StorageClassName = "slow"
+	if err := c.Update(context.Background(), again); err != nil {
+		t.Fatal(err)
+	}
+	reconcileTenantRequestAllowingError(t, r)
+	state, message := tenantComponentState(t, c, tenantDatabaseComponentID)
+	if state != "failed" || !strings.Contains(message, "uses the StorageClass fast") || !strings.Contains(message, "asks for slow") {
+		t.Errorf("database = %q %q, want failed because the class differs from the one of the Cluster", state, message)
+	}
+	if got := nested[string](t, internalCluster(t, c), "spec", "storage", "storageClass"); got != "fast" {
+		t.Errorf("storageClass = %q, want fast kept", got)
+	}
+}
+
+func tenantWithInstances(n int32) *neteye.NetEyeTenant {
+	tenant := tenantResource()
+	tenant.Spec.Database = &neteye.TenantDatabaseSpec{Internal: &neteye.TenantInternalDatabaseSpec{Instances: n}}
+	return tenant
+}
+
+func TestInternalDatabaseHasOneInstanceByDefault(t *testing.T) {
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantResource(), netEyeResource())
+	reconcileTenant(t, r)
+	cluster := internalCluster(t, c)
+	if got := nested[int64](t, cluster, "spec", "instances"); got != 1 {
+		t.Errorf("instances = %d, want 1", got)
+	}
+	if got := nested[string](t, cluster, "spec", "affinity", "podAntiAffinityType"); got != "preferred" {
+		t.Errorf("podAntiAffinityType = %q, want preferred", got)
+	}
+}
+
+// More than one instance each get a node of their own, and the number follows
+// the spec in both directions.
+func TestInternalDatabaseFollowsTheNumberOfInstances(t *testing.T) {
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantWithInstances(2), netEyeResource())
+	reconcileTenant(t, r)
+	cluster := internalCluster(t, c)
+	if got := nested[int64](t, cluster, "spec", "instances"); got != 2 {
+		t.Errorf("instances = %d, want 2", got)
+	}
+	if got := nested[string](t, cluster, "spec", "affinity", "podAntiAffinityType"); got != "required" {
+		t.Errorf("podAntiAffinityType = %q, want required", got)
+	}
+
+	for want, kind := range map[int32]string{1: "preferred", 3: "required"} {
+		again := getTenant(t, c, testTenant, testTenant)
+		again.Spec.Database.Internal.Instances = want
+		if err := c.Update(context.Background(), again); err != nil {
+			t.Fatal(err)
+		}
+		reconcileTenant(t, r)
+		cluster = internalCluster(t, c)
+		if got := nested[int64](t, cluster, "spec", "instances"); got != int64(want) {
+			t.Errorf("instances = %d, want %d", got, want)
+		}
+		if got := nested[string](t, cluster, "spec", "affinity", "podAntiAffinityType"); got != kind {
+			t.Errorf("with %d instances podAntiAffinityType = %q, want %s", want, got, kind)
+		}
+	}
+}
+
+func databasePod(name, node string, age time.Duration, message string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: name, Labels: map[string]string{internalDatabaseClusterLabel: internalDatabaseClusterName}, CreationTimestamp: metav1.NewTime(time.Now().Add(-age))},
+		Status:     corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: message}}},
+	}
+}
+
+// A pod that no node can take, with more instances than nodes, makes the
+// database Degraded with the reason, once it has waited, and not before.
+func TestInternalDatabaseSaysWhenAnInstanceCannotBeScheduled(t *testing.T) {
+	young := databasePod("neteye-database-2", "", time.Second, "0/1 nodes are available")
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantWithInstances(2), netEyeResource(), young)
+	reconcileTenant(t, r)
+	if state, _ := tenantComponentState(t, c, tenantDatabaseComponentID); state != "waiting" {
+		t.Errorf("database = %q with a pod that has just started waiting, want waiting", state)
+	}
+
+	r, c = newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantWithInstances(2), netEyeResource(), databasePod("neteye-database-2", "", time.Hour, "0/1 nodes are available: 1 node(s) didn't match pod anti-affinity rules"))
+	reconcileTenantRequestAllowingError(t, r)
+	state, message := tenantComponentState(t, c, tenantDatabaseComponentID)
+	if state != "failed" || !strings.Contains(message, "neteye-database-2") || !strings.Contains(message, "anti-affinity") || !strings.Contains(message, "every one needs a node of its own") {
+		t.Errorf("database = %q %q, want failed because an instance cannot be scheduled", state, message)
+	}
+}
+
+// A volume that stays Pending on the node of its pod names the volume group.
+func TestInternalDatabaseSaysWhenAVolumeStaysPending(t *testing.T) {
+	claim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testTenant, Name: "neteye-database-2", Labels: map[string]string{internalDatabaseClusterLabel: internalDatabaseClusterName},
+			Annotations: map[string]string{selectedNodeAnnotation: "node-b"}, CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour))},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
+	}
+	tenant := tenantWithStorage("", "vg01")
+	tenant.Spec.Database.Internal.Instances = 2
+	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenant, netEyeResource(), claim)
+	reconcileTenantRequestAllowingError(t, r)
+	state, message := tenantComponentState(t, c, tenantDatabaseComponentID)
+	if state != "failed" || !strings.Contains(message, "neteye-database-2") || !strings.Contains(message, "node-b") || !strings.Contains(message, "volume group vg01") {
+		t.Errorf("database = %q %q, want failed because a volume is Pending for the volume group", state, message)
 	}
 }

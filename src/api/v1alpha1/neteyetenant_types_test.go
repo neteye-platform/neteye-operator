@@ -98,7 +98,8 @@ func TestNetEyeTenantAlyvixEnabledAndEffectiveRDPPorts(t *testing.T) {
 
 // TestGeneratedCRDHasNoImageNorObjectStore keeps out of the spec the images,
 // which come from the operator for the NetEye version, and an object store: the
-// Classis Server keeps its artifacts in its pod.
+// Classis Server keeps its artifacts in its pod. The number of instances of the
+// Internal database is a field of the spec on purpose: spec.database.internal.instances.
 func TestGeneratedCRDHasNoImageNorObjectStore(t *testing.T) {
 	data, err := os.ReadFile("../../config/crd/bases/neteye.cloud_neteyetenants.yaml")
 	if err != nil {
@@ -133,7 +134,7 @@ func TestGeneratedCRDHasNoImageNorObjectStore(t *testing.T) {
 	}
 	schema := versions[0].(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any)
 	walk(schema["properties"].(map[string]any)["spec"])
-	for _, field := range []string{"image", "imageName", "instances", "hostname", "blobs", "objectStorage", "provider"} {
+	for _, field := range []string{"image", "imageName", "hostname", "blobs", "objectStorage", "provider"} {
 		if properties[field] {
 			t.Errorf("generated CRD still has the field %q", field)
 		}

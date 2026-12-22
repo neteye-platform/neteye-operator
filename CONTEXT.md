@@ -55,9 +55,14 @@ of a service cannot change once its role exists, because the Secret is made for
 that role. `External` is run by someone else, and its databases and roles must
 exist.
 
-The Internal database has one instance, on a volume that is local to its node,
-and no backup: if the node or the disk is lost, the records of the Classis
-Server and of vulnerability management are lost with it.
+The Internal database has one instance by default (`instances`, 1 to 5, which
+can change at any time) and no backup. With more than one, the instances never
+share a node (required pod anti-affinity), each has a volume of its own on the
+same StorageClass, and the volume group must exist on every node that hosts
+one; a pod that no node can take, or a volume that stays Pending, makes the
+database Degraded after two minutes. On a StorageClass that is local to a node,
+such as `neteye-lvm`, the records of a single instance are lost with its node or
+disk; a replica keeps them, but replicas are no backup against a mistake.
 
 The Cluster, the `Database` resources and the Secrets have no owner reference to
 the tenant: CloudNativePG makes the Cluster the owner of its volumes, so a

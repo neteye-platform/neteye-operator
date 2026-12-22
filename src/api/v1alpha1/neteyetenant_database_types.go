@@ -51,6 +51,14 @@ type TenantDatabaseSpec struct {
 	External *TenantExternalDatabaseSpec `json:"external,omitempty"`
 }
 
+// DefaultTenantInternalDatabaseInstances is the number of instances of the
+// Internal database when spec.database.internal.instances is unset, and
+// MaxTenantInternalDatabaseInstances is the most that the CRD admits.
+const (
+	DefaultTenantInternalDatabaseInstances int32 = 1
+	MaxTenantInternalDatabaseInstances     int32 = 5
+)
+
 // DefaultTenantInternalDatabaseStorageSize is the size of the volume of the
 // Internal database when spec.database.internal.storageSize is unset.
 const DefaultTenantInternalDatabaseStorageSize = "10Gi"
@@ -67,6 +75,25 @@ type TenantInternalDatabaseSpec struct {
 	// +kubebuilder:default="10Gi"
 	StorageSize resource.Quantity `json:"storageSize,omitempty"`
 
+	// Instances is the number of PostgreSQL instances of the database: one
+	// primary and the others replicas that take over when the primary fails.
+	// The default is 1, which has no failover: with a single instance the
+	// database is down while its pod or its node is. With more than one the
+	// instances never share a node (required pod anti-affinity), so the
+	// cluster needs a node for each instance, and a database that cannot get
+	// them is Degraded with a message that says so. Every instance has a volume
+	// of its own of storageSize on the same StorageClass, and with volumeGroup
+	// the volume group must exist on every node that hosts an instance. The
+	// value can grow or shrink after the creation: CloudNativePG adds a
+	// replica, or removes one and keeps the primary. The maximum is 5 because
+	// each instance costs a volume and a node, and a tenant database gains
+	// nothing from more replicas than that.
+	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=5
+	// +kubebuilder:default=1
+	Instances int32 `json:"instances,omitempty"`
+
 	// StorageClassName is the StorageClass of the volume of the PostgreSQL.
 	// With volumeGroup unset, an empty name is the default StorageClass of the
 	// cluster, and a name is another StorageClass, which must exist: a name
@@ -80,7 +107,10 @@ type TenantInternalDatabaseSpec struct {
 
 	// VolumeGroup is the LVM volume group of the OpenEBS LVM driver. When it
 	// is set the operator creates the StorageClass that storageClassName
-	// names, or <tenant>-database when that is empty, with the provisioner
+	// names, or <tenant>-database when that is empty. The volume group must
+	// exist on every node that hosts an instance of the database: with
+	// instances above 1 the volume of an instance stays Pending on a node that
+	// has no such group, and the database says so. The class has the provisioner
 	// local.csi.openebs.io, the parameters storage=lvm, volgroup=<volumeGroup>
 	// and fsType=xfs, the binding mode WaitForFirstConsumer, the reclaim policy
 	// Delete and the expansion of volumes allowed. The StorageClass is a
@@ -106,6 +136,15 @@ func (s *TenantInternalDatabaseSpec) EffectiveStorageSize() resource.Quantity {
 // that the operator creates for a volume group when
 // spec.database.internal.storageClassName is unset: <tenant>-database.
 const TenantInternalDatabaseStorageClassSuffix = "-database"
+
+// EffectiveInstances returns the number of instances of the Internal database,
+// applying the default for an unset number.
+func (s *TenantInternalDatabaseSpec) EffectiveInstances() int32 {
+	if s == nil || s.Instances < 1 {
+		return DefaultTenantInternalDatabaseInstances
+	}
+	return s.Instances
+}
 
 // EffectiveStorageClassName returns the StorageClass of the Internal database
 // of the tenant with that name: the name in the spec; for a volume group

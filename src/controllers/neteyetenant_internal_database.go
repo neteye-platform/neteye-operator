@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -87,6 +88,10 @@ const (
 	// defaultStorageClassAnnotation marks the default StorageClass of the
 	// cluster.
 	defaultStorageClassAnnotation = "storageclass.kubernetes.io/is-default-class"
+	// selectedNodeAnnotation is the node that the scheduler chose for the volume
+	// of a pod, which a volume of a class that waits for its first consumer
+	// carries from then on.
+	selectedNodeAnnotation = "volume.kubernetes.io/selected-node"
 )
 
 var (
@@ -108,9 +113,17 @@ type internalDatabaseService struct {
 // CloudNativePG read as they are.
 func (s internalDatabaseService) SecretName() string { return s.Name + "-db" }
 
-// ObjectName is the name of the Database resource of the service.
+// ObjectName is the name of the Database resource of the service: the name of
+// the database with its underscores turned into dashes. A database name that
+// ends with an underscore would end with a dash, which a Kubernetes name does
+// not allow, so it gets the suffix -0. No database name has a dash, so two
+// names never give the same object name.
 func (s internalDatabaseService) ObjectName() string {
-	return internalDatabaseClusterName + "-" + strings.ReplaceAll(s.Database, "_", "-")
+	name := strings.ReplaceAll(s.Database, "_", "-")
+	if strings.HasSuffix(name, "-") {
+		name += "0"
+	}
+	return internalDatabaseClusterName + "-" + name
 }
 
 // internalDatabaseServices lists the services of the tenant that use its
@@ -123,6 +136,21 @@ func internalDatabaseServices(tenant *neteye.NetEyeTenant) []internalDatabaseSer
 		services = append(services, internalDatabaseService{Name: "vulnerability-management", Database: tenant.Spec.VulnerabilityManagement.EffectiveDBName()})
 	}
 	return services
+}
+
+// duplicateInternalDatabaseName tells which two services have the same database
+// name, or returns an empty string. The webhook refuses a name that an update
+// sets twice, but a tenant stored before the services had databases of their
+// own can have it, and two services cannot share one database and one role.
+func duplicateInternalDatabaseName(services []internalDatabaseService) string {
+	for i, service := range services {
+		for _, other := range services[:i] {
+			if other.Database == service.Database {
+				return fmt.Sprintf("the services %s and %s have the same database name %q: each service needs a database and a role of its own, so change dbName of one of them", other.Name, service.Name, service.Database)
+			}
+		}
+	}
+	return ""
 }
 
 // internalDatabaseCredentials are the Secret keys of the user name and of the
@@ -176,7 +204,7 @@ func cnpgInstalled(mgr ctrl.Manager) bool {
 func internalDatabaseHBA(services []internalDatabaseService) []any {
 	rules := make([]any, 0, len(services)+1)
 	for _, service := range services {
-		rules = append(rules, fmt.Sprintf("hostssl %s %s all scram-sha-256", service.Database, service.Database))
+		rules = append(rules, fmt.Sprintf("hostssl %q %q all scram-sha-256", service.Database, service.Database))
 	}
 	return append(rules, "host all all all reject")
 }
@@ -196,7 +224,7 @@ func internalDatabaseRoles(services []internalDatabaseService) []any {
 }
 
 // internalDatabaseClusterSpec is the part of the spec of the Cluster that the
-// operator owns: one instance, a volume of the StorageClass of the spec (the
+// operator owns: the instances and their anti-affinity, a volume of the StorageClass of the spec (the
 // default one of the cluster when it names none), the image
 // of PostgreSQL, the pg_hba rules and a managed role for each service. The rest
 // of the spec is what CloudNativePG defaulted. The image is empty on a NetEye
@@ -208,8 +236,18 @@ func internalDatabaseClusterSpec(tenant *neteye.NetEyeTenant, image string, serv
 	if class := internal.EffectiveStorageClassName(tenant.Name); class != "" {
 		storage["storageClass"] = class
 	}
+	instances := internal.EffectiveInstances()
+	// A single instance has no other of its Cluster to share a node with, and
+	// the setting stays the preferred one that CloudNativePG defaults to. More
+	// than one must have a node of its own each: two instances on a node would
+	// lose both with it.
+	antiAffinity := "preferred"
+	if instances > 1 {
+		antiAffinity = "required"
+	}
 	spec := map[string]any{
-		"instances":             int64(1),
+		"instances":             int64(instances),
+		"affinity":              map[string]any{"podAntiAffinityType": antiAffinity},
 		"enableSuperuserAccess": false,
 		"storage":               storage,
 		"postgresql":            map[string]any{"pg_hba": internalDatabaseHBA(services)},
@@ -298,6 +336,9 @@ func (r *NetEyeTenantReconciler) reconcileInternalDatabase(ctx context.Context, 
 	}
 	owner := resources.OwnerReference(neteye.GroupVersion.String(), "NetEyeTenant", tenant)
 	services := internalDatabaseServices(tenant)
+	if message := duplicateInternalDatabaseName(services); message != "" {
+		return degradedResult(id, "InvalidSpec", message, r.failureRequeue(), fmt.Errorf("%s", message))
+	}
 	for _, service := range services {
 		if err := r.ensureInternalDatabaseSecret(ctx, tenant.Namespace, service); err != nil {
 			return degradedResult(id, "SecretFailed", err.Error(), r.failureRequeue(), err)
@@ -355,10 +396,21 @@ func (r *NetEyeTenantReconciler) ensureInternalDatabaseStorage(ctx context.Conte
 		message := fmt.Sprintf("the StorageClass %s of the database does not exist: create it, or name another one in spec.database.internal.storageClassName", className)
 		return &storageError{reason: "StorageClassNotFound", err: fmt.Errorf("%s", message)}
 	}
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(cnpgClusterGVK)
+	exists := r.Get(ctx, types.NamespacedName{Namespace: tenant.Namespace, Name: internalDatabaseClusterName}, live) == nil
+	if exists {
+		// The Cluster outlives the tenant and the class of a volume cannot
+		// change, so a tenant that asks for another class than the one of the
+		// Cluster that it takes over would silently keep the old one.
+		have, _, _ := unstructured.NestedString(live.Object, "spec", "storage", "storageClass")
+		if have != className {
+			message := fmt.Sprintf("the Cluster %s uses the StorageClass %s but the tenant asks for %s: the StorageClass of a volume cannot change, so set spec.database.internal to the class of the Cluster, or move the Cluster and its volume away", internalDatabaseClusterName, quotedClass(have), quotedClass(className))
+			return &storageError{reason: "StorageClassChanged", err: fmt.Errorf("%s", message)}
+		}
+	}
 	if class != nil && (class.AllowVolumeExpansion == nil || !*class.AllowVolumeExpansion) {
-		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(cnpgClusterGVK)
-		if err := r.Get(ctx, types.NamespacedName{Namespace: tenant.Namespace, Name: internalDatabaseClusterName}, live); err == nil {
+		if exists {
 			want := internal.EffectiveStorageSize()
 			current, _, _ := unstructured.NestedString(live.Object, "spec", "storage", "size")
 			if have, parseErr := resource.ParseQuantity(current); parseErr == nil && want.Cmp(have) > 0 {
@@ -368,6 +420,15 @@ func (r *NetEyeTenantReconciler) ensureInternalDatabaseStorage(ctx context.Conte
 		}
 	}
 	return nil
+}
+
+// quotedClass names a StorageClass in a message, or the default one of the
+// cluster for an empty name.
+func quotedClass(name string) string {
+	if name == "" {
+		return "the default one of the cluster"
+	}
+	return name
 }
 
 // internalDatabaseStorageClass returns the StorageClass of the volume: the one
@@ -511,12 +572,18 @@ func (r *NetEyeTenantReconciler) ensureInternalDatabaseSecret(ctx context.Contex
 func (r *NetEyeTenantReconciler) ensureInternalDatabaseCluster(ctx context.Context, namespace string, desired map[string]any) error {
 	return r.ensureInternalDatabaseObjectOf(ctx, cnpgClusterGVK, namespace, internalDatabaseClusterName, desired, func(live map[string]any) bool {
 		changed := false
-		for _, path := range [][]string{{"instances"}, {"enableSuperuserAccess"}, {"storage", "size"}, {"imageName"}, {"postgresql", "pg_hba"}} {
+		for _, path := range [][]string{{"instances"}, {"affinity", "podAntiAffinityType"}, {"enableSuperuserAccess"}, {"storage", "size"}, {"imageName"}, {"postgresql", "pg_hba"}} {
 			want, found, _ := unstructured.NestedFieldNoCopy(desired, path...)
 			if !found {
 				continue
 			}
-			if current, found, _ := unstructured.NestedFieldNoCopy(live, path...); found && reflect.DeepEqual(current, want) {
+			current, found, _ := unstructured.NestedFieldNoCopy(live, path...)
+			if found && reflect.DeepEqual(current, want) {
+				continue
+			}
+			if found && len(path) == 2 && path[1] == "size" && largerQuantity(current, want) {
+				// A tenant that is created again takes over a Cluster that has
+				// grown: a volume does not shrink, so the larger size stays.
 				continue
 			}
 			_ = unstructured.SetNestedField(live, runtimeCopyValue(want), path...)
@@ -530,6 +597,16 @@ func (r *NetEyeTenantReconciler) ensureInternalDatabaseCluster(ctx context.Conte
 		}
 		return changed
 	})
+}
+
+// largerQuantity reports whether the quantity live, as a string, is larger than
+// the quantity want.
+func largerQuantity(live, want any) bool {
+	liveText, _ := live.(string)
+	wantText, _ := want.(string)
+	liveSize, liveErr := resource.ParseQuantity(liveText)
+	wantSize, wantErr := resource.ParseQuantity(wantText)
+	return liveErr == nil && wantErr == nil && liveSize.Cmp(wantSize) > 0
 }
 
 // mergeManagedRoles returns the roles of the live Cluster with the desired
@@ -669,6 +746,9 @@ func (r *NetEyeTenantReconciler) internalDatabaseResult(ctx context.Context, ten
 		}
 		return degradedResult(id, "ClusterFailed", err.Error(), r.failureRequeue(), err)
 	}
+	if stuck := r.internalDatabaseStuck(ctx, tenant); stuck != nil {
+		return degradedResult(id, stuck.reason, stuck.Error(), r.failureRequeue(), stuck)
+	}
 	if !clusterReady(cluster) {
 		phase, _, _ := unstructured.NestedString(cluster.Object, "status", "phase")
 		if phase == "" {
@@ -720,6 +800,69 @@ func (r *NetEyeTenantReconciler) internalDatabaseResult(ctx context.Context, ten
 		return progressingResult(id, "WaitingForDatabases", "waiting for CloudNativePG to create: "+strings.Join(waiting, ", "), r.progressingRequeue())
 	}
 	return readyResult(id, "ClusterReady", fmt.Sprintf("The database of the tenant is ready on %s:%d", endpoint.Host, endpoint.Port))
+}
+
+// internalDatabaseStuckAfter is how long a pod or a volume of the database may
+// wait before the database says why: the scheduler and the provisioner need a
+// moment, and a wait that short is no failure.
+const internalDatabaseStuckAfter = 2 * time.Minute
+
+// internalDatabaseStuckError is why an instance of the database cannot start.
+type internalDatabaseStuckError struct {
+	reason string
+	err    error
+}
+
+func (e *internalDatabaseStuckError) Error() string { return e.err.Error() }
+func (e *internalDatabaseStuckError) Unwrap() error { return e.err }
+
+// internalDatabaseStuck looks for an instance of the database that cannot
+// start for lack of a node or of a volume, so that the tenant says it instead
+// of installing for ever. A pod that the scheduler cannot place (with more than
+// one instance, because the cluster has fewer nodes than instances), and a
+// volume that stays Pending on the node chosen for it (with volumeGroup, a
+// node without the volume group). It returns nil when nothing is stuck, or when
+// the pods cannot be read: the diagnosis is a help, never a reason to fail.
+func (r *NetEyeTenantReconciler) internalDatabaseStuck(ctx context.Context, tenant *neteye.NetEyeTenant) *internalDatabaseStuckError {
+	internal := tenant.Spec.EffectiveInternalDatabase()
+	selector := client.MatchingLabels{internalDatabaseClusterLabel: internalDatabaseClusterName}
+	pods := &corev1.PodList{}
+	if err := r.apiReader().List(ctx, pods, client.InNamespace(tenant.Namespace), selector); err == nil {
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if pod.Status.Phase != corev1.PodPending || time.Since(pod.CreationTimestamp.Time) < internalDatabaseStuckAfter {
+				continue
+			}
+			for _, condition := range pod.Status.Conditions {
+				if condition.Type != corev1.PodScheduled || condition.Status != corev1.ConditionFalse || condition.Reason != corev1.PodReasonUnschedulable {
+					continue
+				}
+				message := fmt.Sprintf("the instance %s of the database cannot be scheduled: %s", pod.Name, condition.Message)
+				if instances := internal.EffectiveInstances(); instances > 1 {
+					message += fmt.Sprintf(". With %d instances every one needs a node of its own: add nodes, or lower spec.database.internal.instances", instances)
+				}
+				return &internalDatabaseStuckError{reason: "InstanceUnschedulable", err: fmt.Errorf("%s", message)}
+			}
+		}
+	}
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := r.apiReader().List(ctx, claims, client.InNamespace(tenant.Namespace), selector); err == nil {
+		for i := range claims.Items {
+			claim := &claims.Items[i]
+			node := claim.Annotations[selectedNodeAnnotation]
+			if claim.Status.Phase != corev1.ClaimPending || node == "" || time.Since(claim.CreationTimestamp.Time) < internalDatabaseStuckAfter {
+				continue
+			}
+			message := fmt.Sprintf("the volume %s of the database is still Pending on the node %s", claim.Name, node)
+			if group := internal.EffectiveVolumeGroup(); group != "" {
+				message += fmt.Sprintf(": the volume group %s of spec.database.internal.volumeGroup must exist on every node that hosts an instance", group)
+			} else {
+				message += ": check that its StorageClass can provision a volume on that node"
+			}
+			return &internalDatabaseStuckError{reason: "VolumePending", err: fmt.Errorf("%s", message)}
+		}
+	}
+	return nil
 }
 
 // clusterReady reports whether CloudNativePG says that the Cluster is ready.

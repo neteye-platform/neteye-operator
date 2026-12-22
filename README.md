@@ -292,6 +292,11 @@ spec:
     internal:
       # It can grow, if the StorageClass allows it, and never shrink.
       storageSize: 20Gi
+      # Optional, 1 to 5, default 1. With 1 there is no failover. With more,
+      # the instances run on different nodes (the cluster needs one node for
+      # each, else the database is Degraded) and each has a volume of
+      # storageSize. It can grow and shrink after the creation.
+      instances: 2
       # Optional. Empty means the default StorageClass of the cluster. A
       # name is another StorageClass, which must exist: if it does not, the
       # database is Degraded. It cannot change later.
@@ -335,9 +340,15 @@ with the records, for you to migrate and then delete. The services start on the
 `External` database as it is. The type cannot change from `External` back to
 `Internal`, and an `External` database cannot be removed.
 
-The `Internal` database has one instance, on a volume that is local to its
-node, and no backup: if the node or the disk is lost, the records of the
-Classis Server and of vulnerability management are lost with it.
+The `Internal` database has one instance by default, which has no failover, and
+no backup. With `instances` above 1 the instances run on different nodes, so the
+cluster needs a node for each, and each has a volume on the same StorageClass;
+with `volumeGroup`, the volume group must exist on every one of those nodes. A
+pod that no node can take, or a volume that stays Pending, makes the database
+`Degraded` after two minutes, with the reason. On a StorageClass that is local
+to a node, such as `neteye-lvm`, the records of a single instance are lost with
+its node or disk; a replica keeps them, but replicas are no backup against a
+mistake.
 
 The Cluster, the databases and the Secrets of the roles have no owner reference
 to the tenant. When you delete the `NetEyeTenant`, the namespace stays, and so
