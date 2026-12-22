@@ -78,10 +78,11 @@ type TenantInternalDatabaseSpec struct {
 	// Instances is the number of PostgreSQL instances of the database: one
 	// primary and the others replicas that take over when the primary fails.
 	// The default is 1, which has no failover: with a single instance the
-	// database is down while its pod or its node is. With more than one the
-	// instances never share a node (required pod anti-affinity), so the
-	// cluster needs a node for each instance, and a database that cannot get
-	// them is Degraded with a message that says so. Every instance has a volume
+	// database is down while its pod or its node is. The instances never share a
+	// node (required pod anti-affinity, whatever the number, so that changing
+	// the number does not restart the primary), so the cluster needs a node for
+	// each instance, and a database that cannot get them is Degraded with a
+	// message that says so. Every instance has a volume
 	// of its own of storageSize on the same StorageClass, and with volumeGroup
 	// the volume group must exist on every node that hosts an instance. The
 	// value can grow or shrink after the creation: CloudNativePG adds a

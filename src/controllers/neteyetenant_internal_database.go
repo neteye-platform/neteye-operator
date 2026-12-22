@@ -237,14 +237,13 @@ func internalDatabaseClusterSpec(tenant *neteye.NetEyeTenant, image string, serv
 		storage["storageClass"] = class
 	}
 	instances := internal.EffectiveInstances()
-	// A single instance has no other of its Cluster to share a node with, and
-	// the setting stays the preferred one that CloudNativePG defaults to. More
-	// than one must have a node of its own each: two instances on a node would
-	// lose both with it.
-	antiAffinity := "preferred"
-	if instances > 1 {
-		antiAffinity = "required"
-	}
+	// The anti-affinity is required whatever the number of instances. A single
+	// instance has no other of its Cluster to share a node with, so the setting
+	// changes nothing for it, and keeping it the same means that changing the
+	// number of instances does not change the pod template: CloudNativePG
+	// compares the affinity of the pods, and a different one makes it restart
+	// every pod, the primary included, in a rolling update.
+	const antiAffinity = "required"
 	spec := map[string]any{
 		"instances":             int64(instances),
 		"affinity":              map[string]any{"podAntiAffinityType": antiAffinity},

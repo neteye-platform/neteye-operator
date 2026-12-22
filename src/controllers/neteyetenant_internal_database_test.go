@@ -893,13 +893,14 @@ func TestInternalDatabaseHasOneInstanceByDefault(t *testing.T) {
 	if got := nested[int64](t, cluster, "spec", "instances"); got != 1 {
 		t.Errorf("instances = %d, want 1", got)
 	}
-	if got := nested[string](t, cluster, "spec", "affinity", "podAntiAffinityType"); got != "preferred" {
-		t.Errorf("podAntiAffinityType = %q, want preferred", got)
+	if got := nested[string](t, cluster, "spec", "affinity", "podAntiAffinityType"); got != "required" {
+		t.Errorf("podAntiAffinityType = %q, want required", got)
 	}
 }
 
 // More than one instance each get a node of their own, and the number follows
-// the spec in both directions.
+// the spec in both directions. The anti-affinity does not change with it, or
+// CloudNativePG would restart the primary to apply the new pod template.
 func TestInternalDatabaseFollowsTheNumberOfInstances(t *testing.T) {
 	r, c := newTenantReconcilerWithSlowDatabase(t, plainNamespace(testTenant), tenantWithInstances(2), netEyeResource())
 	reconcileTenant(t, r)
@@ -911,7 +912,7 @@ func TestInternalDatabaseFollowsTheNumberOfInstances(t *testing.T) {
 		t.Errorf("podAntiAffinityType = %q, want required", got)
 	}
 
-	for want, kind := range map[int32]string{1: "preferred", 3: "required"} {
+	for _, want := range []int32{1, 3} {
 		again := getTenant(t, c, testTenant, testTenant)
 		again.Spec.Database.Internal.Instances = want
 		if err := c.Update(context.Background(), again); err != nil {
@@ -922,8 +923,11 @@ func TestInternalDatabaseFollowsTheNumberOfInstances(t *testing.T) {
 		if got := nested[int64](t, cluster, "spec", "instances"); got != int64(want) {
 			t.Errorf("instances = %d, want %d", got, want)
 		}
-		if got := nested[string](t, cluster, "spec", "affinity", "podAntiAffinityType"); got != kind {
-			t.Errorf("with %d instances podAntiAffinityType = %q, want %s", want, got, kind)
+		if got := nested[string](t, cluster, "spec", "affinity", "podAntiAffinityType"); got != "required" {
+			t.Errorf("with %d instances podAntiAffinityType = %q, want required", want, got)
+		}
+		if got := nested[map[string]any](t, cluster, "spec", "affinity"); !reflect.DeepEqual(got, map[string]any{"podAntiAffinityType": "required"}) {
+			t.Errorf("with %d instances affinity = %v, want only the required anti-affinity", want, got)
 		}
 	}
 }
