@@ -29,7 +29,7 @@ ENVTEST ?= $(LOCALBIN)/setup-envtest
 # A release branch, not a tag: Renovate cannot resolve it.
 ENVTEST_VERSION ?= release-0.25
 # renovate: datasource=github-releases depName=kubernetes-sigs/controller-tools extractVersion=^envtest-v(?<version>.+)$
-ENVTEST_K8S_VERSION ?= 1.37.0
+ENVTEST_K8S_VERSION ?= 1.38.0
 CRD_BASES ?= config/crd/bases
 # CRDs are checked for a safe upgrade from this git ref.
 CRD_BASE_REF ?= origin/main
